@@ -13,8 +13,12 @@ import {
 import { browserTz } from "@/lib/tz";
 
 export default function UploadPage() {
-  const [tsColumn, setTsColumn] = useState("timestamp");
-  const [glucoseColumn, setGlucoseColumn] = useState("glucose_mg_dl");
+  // Defaults match the real CGM export format observed on 2026-05-27:
+  // header is `"Reading Time","Reading value"`, timestamps are naive local
+  // time (no offset), values are bare integers. Change here if your CGM
+  // emits a different schema.
+  const [tsColumn, setTsColumn] = useState("Reading Time");
+  const [glucoseColumn, setGlucoseColumn] = useState("Reading value");
   const [sourceTz, setSourceTz] = useState(browserTz());
   const [parseResult, setParseResult] = useState<ParseResult | null>(null);
   const [fileName, setFileName] = useState<string | null>(null);

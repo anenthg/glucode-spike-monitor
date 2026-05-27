@@ -96,4 +96,33 @@ describe("parseGlucoseCsv", () => {
     expect(result.rows).toEqual([]);
     expect(result.errors).toContain("empty file");
   });
+
+  // ====================================================================
+  // Test 6: REAL CGM FORMAT — fixture sampled from the actual device
+  // export on 2026-05-27. Header has spaces and quotes; timestamps are
+  // naive local. This is the format the /upload screen defaults to.
+  // ====================================================================
+  it("parses the real CGM export format (Reading Time, Reading value)", () => {
+    const csv = [
+      `"Reading Time","Reading value"`,
+      `"2026-05-24 13:35:24",93`,
+      `"2026-05-24 13:36:24",93`,
+      `"2026-05-24 13:37:24",90`,
+      `"2026-05-24 13:38:24",88`,
+      `"2026-05-24 13:39:24",88`,
+    ].join("\n");
+    const result = parseGlucoseCsv(csv, {
+      tsColumn: "Reading Time",
+      glucoseColumn: "Reading value",
+      sourceTz: "Asia/Kolkata",
+    });
+    expect(result.skipped).toBe(0);
+    expect(result.rows).toHaveLength(5);
+    // 13:35:24 IST = 08:05:24 UTC (UTC+5:30).
+    expect(result.rows[0]).toEqual({
+      takenAt: new Date("2026-05-24T08:05:24.000Z"),
+      mgDl: 93,
+    });
+    expect(result.rows[4].mgDl).toBe(88);
+  });
 });
