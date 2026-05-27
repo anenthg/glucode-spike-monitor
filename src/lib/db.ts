@@ -128,25 +128,37 @@ export async function getLatestReadingTs(): Promise<Date | null> {
   return new Date(data[0].taken_at);
 }
 
-// PostgREST defaults to 1000 rows per response. The full-trial view spans
-// 15 days × 1440 readings/day = 21,600 rows — set a comfortable ceiling
-// well above that so silent truncation doesn't drop the tail of the chart.
-const MAX_READINGS_PER_QUERY = 50000;
+// Supabase enforces a project-level `db-max-rows` (default 1000) that caps
+// every PostgREST response, regardless of client .limit() — the only honest
+// way to get all rows in a long range is to paginate. We loop with .range()
+// until a page returns fewer than PAGE_SIZE rows. Safety cap MAX_PAGES keeps
+// a runaway query bounded for the worst case (15 days × 1440 ≈ 21,600 rows
+// = 22 pages, so 50 leaves comfortable headroom).
+const PAGE_SIZE = 1000;
+const MAX_PAGES = 50;
 
 export async function listReadings(
   fromUtc: Date,
   toUtc: Date,
 ): Promise<GlucoseRow[]> {
-  const { data, error } = await getSupabase()
-    .from("glucose_readings")
-    .select("*")
-    .eq("user_id", getUserId())
-    .gte("taken_at", fromUtc.toISOString())
-    .lte("taken_at", toUtc.toISOString())
-    .order("taken_at", { ascending: true })
-    .limit(MAX_READINGS_PER_QUERY);
-  if (error) throw error;
-  return data ?? [];
+  const all: GlucoseRow[] = [];
+  for (let page = 0; page < MAX_PAGES; page += 1) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    const { data, error } = await getSupabase()
+      .from("glucose_readings")
+      .select("*")
+      .eq("user_id", getUserId())
+      .gte("taken_at", fromUtc.toISOString())
+      .lte("taken_at", toUtc.toISOString())
+      .order("taken_at", { ascending: true })
+      .range(from, to);
+    if (error) throw error;
+    if (!data || data.length === 0) break;
+    all.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
+  return all;
 }
 
 export interface InsertProgress {
