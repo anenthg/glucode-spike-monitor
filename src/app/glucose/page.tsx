@@ -150,7 +150,7 @@ export default function GlucosePage() {
                   <ReferenceLine
                     key={m.id}
                     x={new Date(m.eaten_at).getTime()}
-                    stroke="#f59e0b"
+                    stroke={m.kind === "exercise" ? "#3b82f6" : "#f59e0b"}
                     strokeDasharray="2 3"
                   />
                 ))}
@@ -159,26 +159,33 @@ export default function GlucosePage() {
           </div>
 
           <div className="mt-3 space-y-2">
-            <p className="text-xs text-neutral-500">Meals in range — tap to zoom</p>
+            <p className="text-xs text-neutral-500">
+              Events in range — tap to zoom (amber = meal, blue = exercise)
+            </p>
             <div className="flex flex-wrap gap-2">
               {meals.length === 0 && (
                 <span className="text-xs text-neutral-500">
-                  No meals logged in this range.
+                  No events logged in this range.
                 </span>
               )}
-              {meals.map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => setSelectedMeal(m)}
-                  className={`px-2 py-1 rounded text-xs ${
-                    selectedMeal?.id === m.id
-                      ? "bg-amber-500 text-black"
-                      : "bg-neutral-800 text-neutral-300"
-                  }`}
-                >
-                  {formatLocal(new Date(m.eaten_at), tz, "HH:mm")} · {m.name}
-                </button>
-              ))}
+              {meals.map((m) => {
+                const isExercise = m.kind === "exercise";
+                const selected = selectedMeal?.id === m.id;
+                const cls = selected
+                  ? isExercise
+                    ? "bg-blue-500 text-black"
+                    : "bg-amber-500 text-black"
+                  : "bg-neutral-800 text-neutral-300";
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => setSelectedMeal(m)}
+                    className={`px-2 py-1 rounded text-xs ${cls}`}
+                  >
+                    {formatLocal(new Date(m.eaten_at), tz, "HH:mm")} · {m.name}
+                  </button>
+                );
+              })}
             </div>
           </div>
 
@@ -214,9 +221,24 @@ function MealZoom({
   const p = peak(readings, mealUtc, 180);
   const ttp = timeToPeak(readings, mealUtc, 180);
 
+  const isExercise = meal.kind === "exercise";
+  const markerColor = isExercise ? "#3b82f6" : "#f59e0b";
+
   return (
     <div className="mt-4 bg-neutral-900 border border-neutral-800 rounded p-3">
-      <p className="text-sm font-semibold mb-1">{meal.name}</p>
+      <p className="text-sm font-semibold mb-1 flex items-baseline gap-2">
+        {isExercise && (
+          <span className="text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded bg-blue-600/30 text-blue-300">
+            exercise
+          </span>
+        )}
+        {meal.name}
+        {meal.portion && (
+          <span className="text-xs text-neutral-500 font-normal">
+            · {meal.portion}
+          </span>
+        )}
+      </p>
       <p className="text-xs text-neutral-500 mb-3">
         {formatLocal(mealUtc, tz, "MMM d, HH:mm")} · -30min to +3hr window
       </p>
@@ -249,7 +271,7 @@ function MealZoom({
                   formatter={(v: number) => [`${v} mg/dL`, "glucose"]}
                   labelFormatter={(o: number) => `${o > 0 ? "+" : ""}${o} min`}
                 />
-                <ReferenceLine x={0} stroke="#f59e0b" strokeDasharray="2 3" />
+                <ReferenceLine x={0} stroke={markerColor} strokeDasharray="2 3" />
                 <Line
                   type="monotone"
                   dataKey="mgDl"

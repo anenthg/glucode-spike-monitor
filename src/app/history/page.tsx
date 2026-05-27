@@ -123,11 +123,27 @@ export default function HistoryPage() {
               className="bg-neutral-900 border border-neutral-800 rounded p-3"
             >
               <div className="flex items-baseline justify-between">
-                <span className="font-medium">{m.name}</span>
+                <div className="flex items-baseline gap-2">
+                  {m.kind !== "meal" && (
+                    <span
+                      className={`text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                        m.kind === "exercise"
+                          ? "bg-blue-600/30 text-blue-300"
+                          : "bg-neutral-700 text-neutral-300"
+                      }`}
+                    >
+                      {m.kind}
+                    </span>
+                  )}
+                  <span className="font-medium">{m.name}</span>
+                </div>
                 <span className="text-xs text-neutral-500">
                   {formatLocal(new Date(m.eaten_at), tz, "MMM d, HH:mm")}
                 </span>
               </div>
+              {m.portion && (
+                <p className="text-xs text-neutral-500 mt-1">{m.portion}</p>
+              )}
               {m.notes && (
                 <p className="text-xs text-neutral-400 mt-1">{m.notes}</p>
               )}
