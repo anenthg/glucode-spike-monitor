@@ -1,0 +1,177 @@
+"use client";
+
+import { getSupabase, getUserId } from "./supabase";
+import type { ParsedRow } from "./csv-parser";
+
+export interface MealRow {
+  id: string;
+  user_id: string;
+  eaten_at: string;
+  name: string;
+  notes: string | null;
+  portion: string | null;
+  kind: "meal" | "exercise" | "note";
+  created_at: string;
+}
+
+export interface GlucoseRow {
+  id: number;
+  user_id: string;
+  taken_at: string;
+  mg_dl: number;
+  source: string | null;
+  created_at: string;
+}
+
+export interface NewMeal {
+  eaten_at: Date;
+  name: string;
+  notes?: string;
+  portion?: string;
+  kind?: "meal" | "exercise" | "note";
+}
+
+const CHUNK_SIZE = 1000;
+
+export async function listMeals(
+  rangeFromUtc?: Date,
+  rangeToUtc?: Date,
+): Promise<MealRow[]> {
+  let q = getSupabase().from("meals").select("*").eq("user_id", getUserId());
+  if (rangeFromUtc) q = q.gte("eaten_at", rangeFromUtc.toISOString());
+  if (rangeToUtc) q = q.lte("eaten_at", rangeToUtc.toISOString());
+  const { data, error } = await q.order("eaten_at", { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function createMeal(input: NewMeal): Promise<MealRow> {
+  const { data, error } = await getSupabase()
+    .from("meals")
+    .insert({
+      user_id: getUserId(),
+      eaten_at: input.eaten_at.toISOString(),
+      name: input.name,
+      notes: input.notes ?? null,
+      portion: input.portion ?? null,
+      kind: input.kind ?? "meal",
+    })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function updateMeal(
+  id: string,
+  input: Partial<NewMeal>,
+): Promise<void> {
+  const patch: Record<string, unknown> = {};
+  if (input.eaten_at) patch.eaten_at = input.eaten_at.toISOString();
+  if (input.name !== undefined) patch.name = input.name;
+  if (input.notes !== undefined) patch.notes = input.notes ?? null;
+  if (input.portion !== undefined) patch.portion = input.portion ?? null;
+  if (input.kind !== undefined) patch.kind = input.kind;
+  const { error } = await getSupabase()
+    .from("meals")
+    .update(patch)
+    .eq("id", id)
+    .eq("user_id", getUserId());
+  if (error) throw error;
+}
+
+export async function deleteMeal(id: string): Promise<void> {
+  const { error } = await getSupabase()
+    .from("meals")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", getUserId());
+  if (error) throw error;
+}
+
+// Returns the distinct meal names from the user's most recent N meals,
+// preserving most-recent-first ordering. Powers the quick-add bar.
+export async function listRecentMealNames(limit: number): Promise<string[]> {
+  const { data, error } = await getSupabase()
+    .from("meals")
+    .select("name, eaten_at")
+    .eq("user_id", getUserId())
+    .eq("kind", "meal")
+    .order("eaten_at", { ascending: false })
+    .limit(limit * 4); // fetch extra; dedupe client-side
+  if (error) throw error;
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const row of data ?? []) {
+    const key = row.name.trim().toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(row.name);
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+export async function listReadings(
+  fromUtc: Date,
+  toUtc: Date,
+): Promise<GlucoseRow[]> {
+  const { data, error } = await getSupabase()
+    .from("glucose_readings")
+    .select("*")
+    .eq("user_id", getUserId())
+    .gte("taken_at", fromUtc.toISOString())
+    .lte("taken_at", toUtc.toISOString())
+    .order("taken_at", { ascending: true });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export interface InsertProgress {
+  batchIndex: number;
+  batchCount: number;
+  inserted: number;
+}
+
+export interface InsertSummary {
+  attempted: number;
+  inserted: number;
+  skipped: number;
+}
+
+// Batches rows into CHUNK_SIZE chunks and inserts with ON CONFLICT DO NOTHING
+// via upsert+ignoreDuplicates. Re-uploading overlapping CSVs is idempotent
+// because (user_id, taken_at) is unique at the schema level.
+export async function insertReadings(
+  rows: ParsedRow[],
+  source: string,
+  onProgress?: (p: InsertProgress) => void,
+): Promise<InsertSummary> {
+  const attempted = rows.length;
+  let inserted = 0;
+  const batchCount = Math.ceil(rows.length / CHUNK_SIZE);
+  for (let i = 0; i < rows.length; i += CHUNK_SIZE) {
+    const chunk = rows.slice(i, i + CHUNK_SIZE).map((r) => ({
+      user_id: getUserId(),
+      taken_at: r.takenAt.toISOString(),
+      mg_dl: r.mgDl,
+      source,
+    }));
+    const { data, error } = await getSupabase()
+      .from("glucose_readings")
+      .upsert(chunk, {
+        onConflict: "user_id,taken_at",
+        ignoreDuplicates: true,
+      })
+      .select("id");
+    if (error) throw error;
+    const insertedThisBatch = data?.length ?? 0;
+    inserted += insertedThisBatch;
+    onProgress?.({
+      batchIndex: Math.floor(i / CHUNK_SIZE),
+      batchCount,
+      inserted,
+    });
+  }
+  return { attempted, inserted, skipped: attempted - inserted };
+}
