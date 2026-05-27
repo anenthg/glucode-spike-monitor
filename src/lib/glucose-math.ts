@@ -45,6 +45,25 @@ export function peak(
   t0: Date,
   windowMin: number = DEFAULT_PEAK_WINDOW_MIN,
 ): Peak | null {
+  return extreme(readings, t0, windowMin, (a, b) => a.mgDl > b.mgDl);
+}
+
+// Min reading in [t0, t0+windowMin]. Mirror of peak() — used for the
+// post-workout dip analysis on /workouts.
+export function trough(
+  readings: GlucoseReading[],
+  t0: Date,
+  windowMin: number = DEFAULT_PEAK_WINDOW_MIN,
+): Peak | null {
+  return extreme(readings, t0, windowMin, (a, b) => a.mgDl < b.mgDl);
+}
+
+function extreme(
+  readings: GlucoseReading[],
+  t0: Date,
+  windowMin: number,
+  better: (candidate: GlucoseReading, current: GlucoseReading) => boolean,
+): Peak | null {
   const end = new Date(t0.getTime() + windowMin * MS_PER_MIN);
   const inWindow = readings.filter(
     (r) => r.takenAt >= t0 && r.takenAt <= end,
@@ -52,12 +71,34 @@ export function peak(
   if (inWindow.length === 0) return null;
   let best = inWindow[0];
   for (const r of inWindow) {
-    if (r.mgDl > best.mgDl) best = r;
+    if (better(r, best)) best = r;
   }
   return {
     mgDl: best.mgDl,
     atOffsetMin: Math.round((best.takenAt.getTime() - t0.getTime()) / MS_PER_MIN),
   };
+}
+
+// Reading closest to time `t`, within `toleranceMin` minutes either side.
+// Used to estimate the "pre-event" glucose value (the reading nearest the
+// event timestamp, in either direction).
+export function closestReading(
+  readings: GlucoseReading[],
+  t: Date,
+  toleranceMin: number = 10,
+): GlucoseReading | null {
+  const toleranceMs = toleranceMin * MS_PER_MIN;
+  let best: GlucoseReading | null = null;
+  let bestDistance = Infinity;
+  for (const r of readings) {
+    const d = Math.abs(r.takenAt.getTime() - t.getTime());
+    if (d > toleranceMs) continue;
+    if (d < bestDistance) {
+      best = r;
+      bestDistance = d;
+    }
+  }
+  return best;
 }
 
 export function timeToPeak(

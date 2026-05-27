@@ -89,6 +89,22 @@ export async function deleteMeal(id: string): Promise<void> {
   if (error) throw error;
 }
 
+export async function listWorkouts(
+  rangeFromUtc?: Date,
+  rangeToUtc?: Date,
+): Promise<MealRow[]> {
+  let q = getSupabase()
+    .from("meals")
+    .select("*")
+    .eq("user_id", getUserId())
+    .eq("kind", "exercise");
+  if (rangeFromUtc) q = q.gte("eaten_at", rangeFromUtc.toISOString());
+  if (rangeToUtc) q = q.lte("eaten_at", rangeToUtc.toISOString());
+  const { data, error } = await q.order("eaten_at", { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
 // Returns the distinct meal names from the user's most recent N meals,
 // preserving most-recent-first ordering. Powers the quick-add bar.
 export async function listRecentMealNames(limit: number): Promise<string[]> {

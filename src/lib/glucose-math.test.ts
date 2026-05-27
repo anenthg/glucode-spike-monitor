@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
   baseline,
+  closestReading,
   downsample,
   normalizeFood,
   peak,
   timeToPeak,
+  trough,
   type GlucoseReading,
 } from "./glucose-math";
 
@@ -101,6 +103,51 @@ describe("peak", () => {
       ["2026-06-01T09:30:00Z", 180], // outside 60-min window
     );
     expect(peak(r, t0, 60)).toEqual({ mgDl: 130, atOffsetMin: 30 });
+  });
+});
+
+describe("trough", () => {
+  it("returns the lowest reading in the window with its offset", () => {
+    const t0 = new Date("2026-06-01T19:00:00Z"); // workout start
+    const r = readings(
+      ["2026-06-01T19:05:00Z", 108],
+      ["2026-06-01T19:45:00Z", 95],
+      ["2026-06-01T20:00:00Z", 88], // post-workout dip
+      ["2026-06-01T20:30:00Z", 92],
+    );
+    expect(trough(r, t0, 90)).toEqual({ mgDl: 88, atOffsetMin: 60 });
+  });
+
+  it("returns null when no readings in window", () => {
+    expect(trough([], new Date("2026-06-01T19:00:00Z"))).toBeNull();
+  });
+});
+
+describe("closestReading", () => {
+  it("finds the reading nearest to t, in either direction", () => {
+    const r = readings(
+      ["2026-06-01T18:55:00Z", 110], // 5 min before
+      ["2026-06-01T19:02:00Z", 108], // 2 min after — winner
+      ["2026-06-01T19:10:00Z", 105],
+    );
+    const t = new Date("2026-06-01T19:00:00Z");
+    expect(closestReading(r, t)).toEqual({
+      takenAt: new Date("2026-06-01T19:02:00Z"),
+      mgDl: 108,
+    });
+  });
+
+  it("returns null when no reading is within tolerance", () => {
+    const r = readings(["2026-06-01T17:00:00Z", 110]);
+    const t = new Date("2026-06-01T19:00:00Z");
+    expect(closestReading(r, t, 10)).toBeNull();
+  });
+
+  it("respects the toleranceMin parameter", () => {
+    const r = readings(["2026-06-01T18:55:00Z", 110]);
+    const t = new Date("2026-06-01T19:00:00Z");
+    expect(closestReading(r, t, 3)).toBeNull();
+    expect(closestReading(r, t, 5)?.mgDl).toBe(110);
   });
 });
 

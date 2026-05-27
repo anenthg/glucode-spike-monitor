@@ -8,6 +8,7 @@ const TABS = [
   { href: "/upload", label: "Upload" },
   { href: "/history", label: "History" },
   { href: "/glucose", label: "Glucose" },
+  { href: "/workouts", label: "Workouts" },
 ];
 
 export function Nav() {
