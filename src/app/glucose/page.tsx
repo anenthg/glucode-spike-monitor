@@ -17,7 +17,12 @@ import {
   timeToPeak,
   type GlucoseReading,
 } from "@/lib/glucose-math";
-import { listMeals, listReadings, type MealRow } from "@/lib/db";
+import {
+  getLatestReadingTs,
+  listMeals,
+  listReadings,
+  type MealRow,
+} from "@/lib/db";
 import { DISPLAY_TZ, formatLocal } from "@/lib/tz";
 
 type Range = "today" | "3d" | "trial";
@@ -28,10 +33,13 @@ const RANGE_CONFIG: Record<Range, { hours: number; bucketMin: number; label: str
   trial: { hours: 15 * 24, bucketMin: 15, label: "Full trial" },
 };
 
-function rangeBounds(range: Range): { fromUtc: Date; toUtc: Date } {
-  const toUtc = new Date();
-  const fromUtc = new Date(toUtc.getTime() - RANGE_CONFIG[range].hours * 3600 * 1000);
-  return { fromUtc, toUtc };
+// Anchor the visible window at the latest reading rather than the machine
+// clock — keeps "Last 24h" honest even when the uploaded CSV runs ahead of
+// `now`, or when looking at the trial after it's over. Falls back to `now`
+// for the empty-DB first-load case so the empty state still renders.
+function rangeBounds(range: Range, anchor: Date): { fromUtc: Date; toUtc: Date } {
+  const fromUtc = new Date(anchor.getTime() - RANGE_CONFIG[range].hours * 3600 * 1000);
+  return { fromUtc, toUtc: anchor };
 }
 
 export default function GlucosePage() {
@@ -47,14 +55,27 @@ export default function GlucosePage() {
     setLoading(true);
     setError(null);
     setSelectedMeal(null);
-    const { fromUtc, toUtc } = rangeBounds(range);
-    Promise.all([listReadings(fromUtc, toUtc), listMeals(fromUtc, toUtc)])
-      .then(([r, m]) => {
-        setReadings(r.map((row) => ({ takenAt: new Date(row.taken_at), mgDl: row.mg_dl })));
+    (async () => {
+      try {
+        const latest = await getLatestReadingTs();
+        const { fromUtc, toUtc } = rangeBounds(range, latest ?? new Date());
+        const [r, m] = await Promise.all([
+          listReadings(fromUtc, toUtc),
+          listMeals(fromUtc, toUtc),
+        ]);
+        setReadings(
+          r.map((row) => ({
+            takenAt: new Date(row.taken_at),
+            mgDl: row.mg_dl,
+          })),
+        );
         setMeals(m);
-      })
-      .catch((err) => setError((err as Error).message))
-      .finally(() => setLoading(false));
+      } catch (err) {
+        setError((err as Error).message);
+      } finally {
+        setLoading(false);
+      }
+    })();
   }, [range]);
 
   const series = useMemo(() => {

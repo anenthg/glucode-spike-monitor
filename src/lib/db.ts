@@ -112,6 +112,22 @@ export async function listRecentMealNames(limit: number): Promise<string[]> {
   return out;
 }
 
+// Returns the most recent reading's timestamp, or null if no readings exist.
+// Used by /glucose to anchor the "last N hours of data" view at the latest
+// reading rather than at the machine clock — handles uploads that contain
+// timestamps beyond `now`, or analysis done after the trial ends.
+export async function getLatestReadingTs(): Promise<Date | null> {
+  const { data, error } = await getSupabase()
+    .from("glucose_readings")
+    .select("taken_at")
+    .eq("user_id", getUserId())
+    .order("taken_at", { ascending: false })
+    .limit(1);
+  if (error) throw error;
+  if (!data?.[0]) return null;
+  return new Date(data[0].taken_at);
+}
+
 export async function listReadings(
   fromUtc: Date,
   toUtc: Date,
