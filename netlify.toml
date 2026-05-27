@@ -1,0 +1,14 @@
+[build]
+  command = "bun run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+  # Netlify auto-detects bun.lock and installs deps with Bun. Setting the flag
+  # explicitly removes ambiguity if the lockfile is ever regenerated.
+  NETLIFY_USE_BUN = "true"
+
+# @netlify/plugin-nextjs is auto-installed when Next.js is detected (v5+).
+# Listing it here is optional but makes intent visible in code review.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
