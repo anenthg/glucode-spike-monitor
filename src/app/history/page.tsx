@@ -7,7 +7,7 @@ import {
   updateMeal,
   type MealRow,
 } from "@/lib/db";
-import { browserTz, formatLocal } from "@/lib/tz";
+import { DISPLAY_TZ, formatLocal } from "@/lib/tz";
 
 function toLocalDateTimeInput(iso: string): string {
   const d = new Date(iso);
@@ -25,7 +25,7 @@ export default function HistoryPage() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [editEatenAt, setEditEatenAt] = useState("");
-  const tz = browserTz();
+  const tz = DISPLAY_TZ;
 
   async function refresh() {
     setLoading(true);

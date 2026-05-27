@@ -18,7 +18,7 @@ import {
   type GlucoseReading,
 } from "@/lib/glucose-math";
 import { listMeals, listReadings, type MealRow } from "@/lib/db";
-import { browserTz, formatLocal } from "@/lib/tz";
+import { DISPLAY_TZ, formatLocal } from "@/lib/tz";
 
 type Range = "today" | "3d" | "trial";
 
@@ -41,7 +41,7 @@ export default function GlucosePage() {
   const [selectedMeal, setSelectedMeal] = useState<MealRow | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const tz = browserTz();
+  const tz = DISPLAY_TZ;
 
   useEffect(() => {
     setLoading(true);
