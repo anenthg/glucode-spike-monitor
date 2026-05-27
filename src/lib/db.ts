@@ -128,6 +128,11 @@ export async function getLatestReadingTs(): Promise<Date | null> {
   return new Date(data[0].taken_at);
 }
 
+// PostgREST defaults to 1000 rows per response. The full-trial view spans
+// 15 days × 1440 readings/day = 21,600 rows — set a comfortable ceiling
+// well above that so silent truncation doesn't drop the tail of the chart.
+const MAX_READINGS_PER_QUERY = 50000;
+
 export async function listReadings(
   fromUtc: Date,
   toUtc: Date,
@@ -138,7 +143,8 @@ export async function listReadings(
     .eq("user_id", getUserId())
     .gte("taken_at", fromUtc.toISOString())
     .lte("taken_at", toUtc.toISOString())
-    .order("taken_at", { ascending: true });
+    .order("taken_at", { ascending: true })
+    .limit(MAX_READINGS_PER_QUERY);
   if (error) throw error;
   return data ?? [];
 }
