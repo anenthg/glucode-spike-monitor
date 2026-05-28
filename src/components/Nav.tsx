@@ -7,6 +7,7 @@ const TABS = [
   { href: "/log", label: "Log" },
   { href: "/glucose", label: "Glucose" },
   { href: "/insights", label: "Insights" },
+  { href: "/ask", label: "Ask" },
   { href: "/workouts", label: "Workouts" },
   { href: "/upload", label: "Upload" },
   { href: "/history", label: "History" },

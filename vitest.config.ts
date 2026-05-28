@@ -14,6 +14,7 @@ export default defineConfig({
         "src/lib/glucose-math.ts",
         "src/lib/csv-parser.ts",
         "src/lib/analytics.ts",
+        "src/lib/agent-context.ts",
       ],
       thresholds: { lines: 100, functions: 100, branches: 90, statements: 100 },
     },

@@ -39,18 +39,25 @@ bun run build          # production build
    - `NEXT_PUBLIC_SUPABASE_URL` — your Supabase project URL
    - `NEXT_PUBLIC_SUPABASE_ANON_KEY` — your Supabase anon key
    - `NEXT_PUBLIC_USER_ID` — a random UUID you generate once (`uuidgen`)
+   - `ANTHROPIC_API_KEY` — for the /ask chat agent. Get one at
+     console.anthropic.com. Server-side only (no `NEXT_PUBLIC_` prefix).
 2. Apply `supabase/migrations/0001_init.sql` in the Supabase SQL editor.
 
 ## Deploy to Netlify
 
 1. Connect the repo in Netlify. `netlify.toml` pins Node 22 + Bun; no manual
    build configuration needed.
-2. Add the three `NEXT_PUBLIC_*` env vars under **Site settings → Environment
-   variables** (same values as `.env.local`).
+2. Add the four env vars under **Site settings → Environment variables**
+   (same values as `.env.local`). The three `NEXT_PUBLIC_*` are inlined
+   into the client bundle at build time. `ANTHROPIC_API_KEY` stays
+   server-side and is only read inside `/api/ask`.
 3. Enable **Site settings → Access control → Visitor access → Set password**.
    Use a long random password. Treat the deployed URL as semi-secret.
 4. After the first build succeeds, install the PWA on your phone:
    open the site in mobile Safari/Chrome → Share → Add to Home Screen.
+
+The `/api/ask` route is served as a Netlify serverless function via
+`@netlify/plugin-nextjs`. Everything else is statically prerendered.
 
 ## Architecture decisions (locked)
 
