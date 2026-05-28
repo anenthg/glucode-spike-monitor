@@ -8,6 +8,32 @@ import {
   type GlucoseReading,
 } from "./glucose-math";
 
+// Component extraction splits a meal name into separable parts so we
+// can ask "for meals containing X, what was the impact?" Splits on the
+// common separators the user types naturally: `+`, `,`, `&`, and the
+// word boundaries `with` / `and`. Then strips leading quantity tokens
+// from each part and runs normalizeFood().
+const SEPARATOR_RE = /\s*(?:\+|,|&|\bwith\b|\band\b)\s*/i;
+const QUANTITY_RE =
+  /^(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|a|an|some|few|several|half)\s+/i;
+const UNIT_RE =
+  /^(?:cup|cups|bowl|bowls|plate|plates|slice|slices|piece|pieces|small|medium|large|tbsp|tsp|gram|grams|g|ml|oz)\s+/i;
+
+export function extractComponents(name: string): string[] {
+  const out: string[] = [];
+  for (const raw of name.split(SEPARATOR_RE)) {
+    let token = raw.trim();
+    while (true) {
+      const next = token.replace(QUANTITY_RE, "").replace(UNIT_RE, "");
+      if (next === token) break;
+      token = next;
+    }
+    const norm = normalizeFood(token);
+    if (norm && !out.includes(norm)) out.push(norm);
+  }
+  return out;
+}
+
 // Minimal structural shape that the analytics layer needs from a meal
 // record. Keeping it narrow lets us test without dragging Supabase types
 // into the lib, and lets the consumer pass `MealRow` directly.
@@ -92,19 +118,9 @@ export function summarizeFoods<M extends MealLike>(
   type Bucket = { displayName: string; impacts: MealImpact<M>[] };
   const groups = new Map<string, Bucket>();
 
-  // Build a map from meal id to the next event's time (any kind).
-  const ascByTime = [...meals].sort(
-    (a, b) =>
-      new Date(a.eaten_at).getTime() - new Date(b.eaten_at).getTime(),
-  );
-  const nextEventAt = new Map<string, Date | null>();
-  for (let i = 0; i < ascByTime.length; i += 1) {
-    const next = ascByTime[i + 1];
-    nextEventAt.set(
-      ascByTime[i].id,
-      next ? new Date(next.eaten_at) : null,
-    );
-  }
+  // Map every meal to the next event's time so its post-meal window
+  // doesn't leak into the following event's glucose response.
+  const nextEventAt = buildNextEventMap(meals);
 
   // Pre-sort meals desc so the FIRST meal we see for a given normalized
   // name becomes the displayName (= most recent spelling).
@@ -143,6 +159,178 @@ export function summarizeFoods<M extends MealLike>(
     ),
     impacts,
   }));
+}
+
+export interface Pairing<M extends MealLike = MealLike> {
+  partner: string;
+  count: number;
+  avgSpikeAboveBaselineMgDl: number | null;
+  // null when there's no "alone" baseline to compare against.
+  deltaVsAloneMgDl: number | null;
+  impacts: MealImpact<M>[];
+}
+
+export interface ComponentPairings<M extends MealLike = MealLike> {
+  component: string;
+  aloneCount: number;
+  aloneAvgSpikeMgDl: number | null;
+  pairings: Pairing<M>[]; // sorted by |delta| desc
+}
+
+// For each ingredient that appears in user-logged meals, compute:
+// - avg spike when eaten alone (single-component meals only)
+// - avg spike when paired with each other ingredient
+// - delta vs alone, so "rice + dal: -25" tells you dal helped.
+//
+// Uses the same clipAt-at-next-event window as summarizeFoods so spikes
+// don't bleed across adjacent meals/workouts.
+export function summarizePairings<M extends MealLike>(
+  meals: M[],
+  readings: GlucoseReading[],
+  baselineFn: (t: Date) => number | null,
+  windowMin: number = DEFAULT_POST_MEAL_WINDOW_MIN,
+): Map<string, ComponentPairings<M>> {
+  const clipMap = buildNextEventMap(meals);
+  const enriched = meals
+    .filter((m) => m.kind === "meal")
+    .map((m) => ({
+      impact: computeImpact(m, readings, baselineFn, {
+        windowMin,
+        clipAt: clipMap.get(m.id) ?? null,
+      }),
+      components: extractComponents(m.name),
+    }))
+    .filter((e) => e.components.length > 0);
+
+  // Index entries by every component they contain.
+  type Entry = (typeof enriched)[number];
+  const byComponent = new Map<string, Entry[]>();
+  for (const e of enriched) {
+    for (const c of e.components) {
+      let list = byComponent.get(c);
+      if (!list) {
+        list = [];
+        byComponent.set(c, list);
+      }
+      list.push(e);
+    }
+  }
+
+  const result = new Map<string, ComponentPairings<M>>();
+  for (const [component, entries] of byComponent) {
+    const alone = entries.filter((e) => e.components.length === 1);
+    const aloneSpikes = collectSpikes(alone);
+    const aloneAvg = mean(aloneSpikes);
+
+    // Group multi-component entries by EACH other component (so a
+    // 3-ingredient meal contributes to two partner buckets).
+    const byPartner = new Map<string, Entry[]>();
+    for (const e of entries) {
+      if (e.components.length < 2) continue;
+      for (const p of e.components) {
+        if (p === component) continue;
+        let list = byPartner.get(p);
+        if (!list) {
+          list = [];
+          byPartner.set(p, list);
+        }
+        list.push(e);
+      }
+    }
+
+    const pairings: Pairing<M>[] = [];
+    for (const [partner, partnerEntries] of byPartner) {
+      const spikes = collectSpikes(partnerEntries);
+      const avgSpike = mean(spikes);
+      const delta =
+        avgSpike !== null && aloneAvg !== null
+          ? Math.round(avgSpike - aloneAvg)
+          : null;
+      pairings.push({
+        partner,
+        count: partnerEntries.length,
+        avgSpikeAboveBaselineMgDl:
+          avgSpike !== null ? Math.round(avgSpike) : null,
+        deltaVsAloneMgDl: delta,
+        impacts: partnerEntries.map((e) => e.impact),
+      });
+    }
+    pairings.sort(
+      (a, b) =>
+        Math.abs(b.deltaVsAloneMgDl ?? 0) -
+        Math.abs(a.deltaVsAloneMgDl ?? 0),
+    );
+
+    result.set(component, {
+      component,
+      aloneCount: alone.length,
+      aloneAvgSpikeMgDl: aloneAvg !== null ? Math.round(aloneAvg) : null,
+      pairings,
+    });
+  }
+  return result;
+}
+
+// Notable pairings across all components: significant deltas where both
+// the alone group and the paired group have enough instances to trust.
+// Used on /insights to surface a small list of headline insights.
+export interface NotablePairing<M extends MealLike = MealLike>
+  extends Pairing<M> {
+  component: string;
+}
+
+export function notablePairings<M extends MealLike>(
+  byComponent: Map<string, ComponentPairings<M>>,
+  options: { minAlone?: number; minPaired?: number; minDelta?: number } = {},
+): NotablePairing<M>[] {
+  const { minAlone = 2, minPaired = 2, minDelta = 10 } = options;
+  const out: NotablePairing<M>[] = [];
+  for (const [, cp] of byComponent) {
+    if (cp.aloneCount < minAlone) continue;
+    for (const p of cp.pairings) {
+      if (p.count < minPaired) continue;
+      if (p.deltaVsAloneMgDl === null) continue;
+      if (Math.abs(p.deltaVsAloneMgDl) < minDelta) continue;
+      out.push({ component: cp.component, ...p });
+    }
+  }
+  out.sort(
+    (a, b) =>
+      Math.abs(b.deltaVsAloneMgDl ?? 0) -
+      Math.abs(a.deltaVsAloneMgDl ?? 0),
+  );
+  return out;
+}
+
+function buildNextEventMap<M extends MealLike>(
+  meals: M[],
+): Map<string, Date | null> {
+  const asc = [...meals].sort(
+    (a, b) =>
+      new Date(a.eaten_at).getTime() - new Date(b.eaten_at).getTime(),
+  );
+  const m = new Map<string, Date | null>();
+  for (let i = 0; i < asc.length; i += 1) {
+    m.set(asc[i].id, asc[i + 1] ? new Date(asc[i + 1].eaten_at) : null);
+  }
+  return m;
+}
+
+function collectSpikes<T extends { impact: MealImpact }>(
+  entries: T[],
+): number[] {
+  const out: number[] = [];
+  for (const e of entries) {
+    if (e.impact.spikeAboveBaselineMgDl !== null) {
+      out.push(e.impact.spikeAboveBaselineMgDl);
+    }
+  }
+  return out;
+}
+
+function mean(nums: number[]): number | null {
+  if (nums.length === 0) return null;
+  return nums.reduce((s, x) => s + x, 0) / nums.length;
 }
 
 // Bucket meals by hour-of-day (in the supplied TZ via hourFn) and report

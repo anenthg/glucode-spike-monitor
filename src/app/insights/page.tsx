@@ -4,9 +4,12 @@ import Link from "next/link";
 import { useEffect, useMemo, useState } from "react";
 import {
   computeImpact,
+  notablePairings,
   spikeByHourOfDay,
   summarizeFoods,
+  summarizePairings,
   type FoodSummary,
+  type NotablePairing,
 } from "@/lib/analytics";
 import {
   getLatestReadingTs,
@@ -70,39 +73,48 @@ export default function InsightsPage() {
     })();
   }, []);
 
-  const { foods, topSpike, friendliest, byHour, mealCount, foodCount } =
-    useMemo(() => {
-      const baselineFn = buildBaselineCache(readings);
-      const summaries = summarizeFoods(meals, readings, baselineFn);
-      const allImpacts = summaries.flatMap((s) => s.impacts);
-      const eligible = summaries.filter(
-        (s) =>
-          s.count >= MIN_INSTANCES &&
-          s.avgSpikeAboveBaselineMgDl !== null,
-      );
-      return {
-        foods: summaries,
-        topSpike: [...eligible]
-          .sort(
-            (a, b) =>
-              (b.avgSpikeAboveBaselineMgDl ?? 0) -
-              (a.avgSpikeAboveBaselineMgDl ?? 0),
-          )
-          .slice(0, TOP_N),
-        friendliest: [...eligible]
-          .sort(
-            (a, b) =>
-              (a.avgSpikeAboveBaselineMgDl ?? 0) -
-              (b.avgSpikeAboveBaselineMgDl ?? 0),
-          )
-          .slice(0, TOP_N),
-        byHour: spikeByHourOfDay(allImpacts, (t) =>
-          Number.parseInt(formatLocal(t, DISPLAY_TZ, "H"), 10),
-        ),
-        mealCount: allImpacts.length,
-        foodCount: summaries.length,
-      };
-    }, [meals, readings]);
+  const {
+    foods,
+    topSpike,
+    friendliest,
+    byHour,
+    pairings,
+    mealCount,
+    foodCount,
+  } = useMemo(() => {
+    const baselineFn = buildBaselineCache(readings);
+    const summaries = summarizeFoods(meals, readings, baselineFn);
+    const allImpacts = summaries.flatMap((s) => s.impacts);
+    const eligible = summaries.filter(
+      (s) =>
+        s.count >= MIN_INSTANCES &&
+        s.avgSpikeAboveBaselineMgDl !== null,
+    );
+    const byComponent = summarizePairings(meals, readings, baselineFn);
+    return {
+      foods: summaries,
+      topSpike: [...eligible]
+        .sort(
+          (a, b) =>
+            (b.avgSpikeAboveBaselineMgDl ?? 0) -
+            (a.avgSpikeAboveBaselineMgDl ?? 0),
+        )
+        .slice(0, TOP_N),
+      friendliest: [...eligible]
+        .sort(
+          (a, b) =>
+            (a.avgSpikeAboveBaselineMgDl ?? 0) -
+            (b.avgSpikeAboveBaselineMgDl ?? 0),
+        )
+        .slice(0, TOP_N),
+      byHour: spikeByHourOfDay(allImpacts, (t) =>
+        Number.parseInt(formatLocal(t, DISPLAY_TZ, "H"), 10),
+      ),
+      pairings: notablePairings(byComponent).slice(0, 5),
+      mealCount: allImpacts.length,
+      foodCount: summaries.length,
+    };
+  }, [meals, readings]);
 
   const maxHourSpike = byHour.reduce(
     (m, b) => (b.avgSpike !== null && b.avgSpike > m ? b.avgSpike : m),
@@ -142,6 +154,17 @@ export default function InsightsPage() {
         >
           {friendliest.map((f) => (
             <FoodRow key={f.normalizedName} food={f} highlight="friendly" />
+          ))}
+        </Section>
+      )}
+
+      {!loading && !error && pairings.length > 0 && (
+        <Section
+          title="Notable pairings"
+          subtitle="Combinations that meaningfully change a food's impact"
+        >
+          {pairings.map((p) => (
+            <PairingRow key={`${p.component}-${p.partner}`} pairing={p} />
           ))}
         </Section>
       )}
@@ -214,6 +237,44 @@ function Section({
       )}
       <div className="space-y-1">{children}</div>
     </section>
+  );
+}
+
+function PairingRow({ pairing }: { pairing: NotablePairing }) {
+  const delta = pairing.deltaVsAloneMgDl ?? 0;
+  const helped = delta < 0;
+  return (
+    <Link
+      href={`/foods/${encodeURIComponent(pairing.component)}`}
+      className="flex items-center justify-between bg-neutral-900 border border-neutral-800 rounded px-3 py-2 hover:bg-neutral-800"
+    >
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium truncate">
+          {pairing.component} <span className="text-neutral-500">+</span>{" "}
+          {pairing.partner}
+        </p>
+        <p className="text-[10px] text-neutral-500">
+          {pairing.count}× · avg{" "}
+          {pairing.avgSpikeAboveBaselineMgDl !== null
+            ? `+${pairing.avgSpikeAboveBaselineMgDl}`
+            : "—"}{" "}
+          vs {pairing.component} alone
+        </p>
+      </div>
+      <div className="text-right ml-3 shrink-0">
+        <p
+          className={`text-base font-semibold ${
+            helped ? "text-green-400" : "text-amber-400"
+          }`}
+        >
+          {delta > 0 ? "+" : ""}
+          {delta}
+        </p>
+        <p className="text-[10px] text-neutral-500">
+          {helped ? "lower" : "higher"}
+        </p>
+      </div>
+    </Link>
   );
 }
 

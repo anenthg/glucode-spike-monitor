@@ -13,7 +13,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { summarizeFoods, type FoodSummary } from "@/lib/analytics";
+import {
+  extractComponents,
+  summarizeFoods,
+  summarizePairings,
+  type ComponentPairings,
+  type FoodSummary,
+} from "@/lib/analytics";
 import {
   getLatestReadingTs,
   listMeals,
@@ -87,6 +93,18 @@ export default function FoodPage({ params }: PageProps) {
     const summaries = summarizeFoods(meals, readings, baselineFn);
     return summaries.find((s) => s.normalizedName === normalized) ?? null;
   }, [meals, readings, normalized]);
+
+  // Pairing data is only meaningful for single-component foods ("rice",
+  // "oats"). Multi-component meals ("rice + dal") are themselves an
+  // expression of a pairing already; we hide the section for them.
+  const componentPairings: ComponentPairings<MealRow> | null = useMemo(() => {
+    if (!food) return null;
+    const components = extractComponents(food.displayName);
+    if (components.length !== 1) return null;
+    const baselineFn = buildBaselineCache(readings);
+    const all = summarizePairings(meals, readings, baselineFn);
+    return all.get(components[0]) ?? null;
+  }, [food, meals, readings]);
 
   // Build per-instance curves: slice readings to [t0 - 30min, t0 + 180min],
   // re-express each reading as offset minutes from the meal time. Then a
@@ -250,6 +268,57 @@ export default function FoodPage({ params }: PageProps) {
                 </ResponsiveContainer>
               </div>
             </div>
+          )}
+
+          {componentPairings && componentPairings.pairings.length > 0 && (
+            <section className="mb-6">
+              <h2 className="text-sm font-semibold mb-1">When paired with…</h2>
+              <p className="text-xs text-neutral-500 mb-2">
+                {componentPairings.aloneCount > 0 &&
+                componentPairings.aloneAvgSpikeMgDl !== null
+                  ? `Alone (${componentPairings.aloneCount}×): avg spike +${componentPairings.aloneAvgSpikeMgDl} mg/dL`
+                  : `No "alone" instances yet — log this food by itself to see deltas.`}
+              </p>
+              <ul className="space-y-1">
+                {componentPairings.pairings.map((p) => (
+                  <li
+                    key={p.partner}
+                    className="flex items-center justify-between bg-neutral-900 border border-neutral-800 rounded px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <p className="text-sm font-medium truncate">
+                        + {p.partner}
+                      </p>
+                      <p className="text-[10px] text-neutral-500">
+                        {p.count}× · avg{" "}
+                        {p.avgSpikeAboveBaselineMgDl !== null
+                          ? `+${p.avgSpikeAboveBaselineMgDl}`
+                          : "—"}
+                      </p>
+                    </div>
+                    <div className="text-right ml-3 shrink-0">
+                      {p.deltaVsAloneMgDl !== null ? (
+                        <p
+                          className={`text-base font-semibold ${
+                            p.deltaVsAloneMgDl < 0
+                              ? "text-green-400"
+                              : p.deltaVsAloneMgDl > 0
+                                ? "text-amber-400"
+                                : "text-neutral-300"
+                          }`}
+                        >
+                          {p.deltaVsAloneMgDl > 0 ? "+" : ""}
+                          {p.deltaVsAloneMgDl}
+                        </p>
+                      ) : (
+                        <p className="text-sm text-neutral-500">—</p>
+                      )}
+                      <p className="text-[10px] text-neutral-500">vs alone</p>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           <section>
