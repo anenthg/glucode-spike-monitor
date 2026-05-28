@@ -5,10 +5,11 @@ import { usePathname } from "next/navigation";
 
 const TABS = [
   { href: "/log", label: "Log" },
+  { href: "/glucose", label: "Glucose" },
+  { href: "/insights", label: "Insights" },
+  { href: "/workouts", label: "Workouts" },
   { href: "/upload", label: "Upload" },
   { href: "/history", label: "History" },
-  { href: "/glucose", label: "Glucose" },
-  { href: "/workouts", label: "Workouts" },
 ];
 
 export function Nav() {

@@ -10,7 +10,11 @@ export default defineConfig({
       // Coverage is enforced only on the trust-critical pure functions.
       // db.ts/supabase.ts/tz.ts are integration glue tested in the browser
       // against real Supabase, not in unit tests.
-      include: ["src/lib/glucose-math.ts", "src/lib/csv-parser.ts"],
+      include: [
+        "src/lib/glucose-math.ts",
+        "src/lib/csv-parser.ts",
+        "src/lib/analytics.ts",
+      ],
       thresholds: { lines: 100, functions: 100, branches: 90, statements: 100 },
     },
   },
