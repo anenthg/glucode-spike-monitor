@@ -27,6 +27,7 @@ function emptyBundle(): ContextBundle {
     byHour: [],
     recentMeals: [],
     workouts: [],
+    rawReadings: [],
     formatLocal: fmt,
   };
 }
@@ -181,6 +182,31 @@ describe("formatContextForPrompt", () => {
     expect(text).toContain("rice — peak 150 at +60min");
     expect(text).not.toContain("rice — peak 150 at +60min — spike");
     expect(text).toContain("snack — no CGM coverage");
+  });
+
+  it("renders raw readings grouped by date with time,value format", () => {
+    const bundle: ContextBundle = {
+      ...emptyBundle(),
+      rawReadings: [
+        { iso: "2026-05-27T03:00:00Z", mgDl: 88 },
+        { iso: "2026-05-27T03:15:00Z", mgDl: 91 },
+        { iso: "2026-05-28T04:00:00Z", mgDl: 94 },
+      ],
+    };
+    const text = formatContextForPrompt(bundle);
+    expect(text).toContain("## RAW GLUCOSE TIME-SERIES");
+    expect(text).toContain("3 points");
+    // Two different date groups
+    const lines = text.split("\n");
+    const dateSections = lines.filter((l) => l.startsWith("### "));
+    expect(dateSections).toHaveLength(2);
+    // Data lines contain time,mgDl
+    expect(lines.some((l) => l.match(/^\d{2}:\d{2},\d+$/))).toBe(true);
+  });
+
+  it("omits raw readings section when array is empty", () => {
+    const text = formatContextForPrompt(emptyBundle());
+    expect(text).not.toContain("## RAW GLUCOSE TIME-SERIES");
   });
 
   it("caps recent meals at 30", () => {

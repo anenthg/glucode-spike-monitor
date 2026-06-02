@@ -29,6 +29,11 @@ export interface WorkoutImpact<M extends MealLike = MealLike> {
   deltaMgDl: number | null;
 }
 
+export interface RawReadingPoint {
+  iso: string; // UTC ISO string
+  mgDl: number;
+}
+
 export interface ContextBundle<M extends MealLike = MealLike> {
   rangeStartIso: string | null;
   rangeEndIso: string | null;
@@ -41,6 +46,7 @@ export interface ContextBundle<M extends MealLike = MealLike> {
   byHour: HourBucket[];
   recentMeals: MealImpact<M>[]; // most-recent first
   workouts: WorkoutImpact<M>[]; // most-recent first
+  rawReadings: RawReadingPoint[]; // downsampled time-series for direct lookup
   // Caller supplies a formatter to keep TZ logic out of this pure module.
   formatLocal: (iso: string) => string; // e.g. "May 27, 13:35"
 }
@@ -148,6 +154,26 @@ export function formatContextForPrompt<M extends MealLike>(
         parts.push("no CGM coverage");
       }
       lines.push(`- ${parts.join(" — ")}`);
+    }
+    lines.push("");
+  }
+
+  if (b.rawReadings.length > 0) {
+    lines.push(
+      `## RAW GLUCOSE TIME-SERIES (15-min buckets, IST local time, ${b.rawReadings.length} points)`,
+    );
+    lines.push("Format: date time,mg_dL");
+    // Group by date for readability
+    let lastDate = "";
+    for (const r of b.rawReadings) {
+      const local = b.formatLocal(r.iso); // "May 27 13:45"
+      const datePart = local.slice(0, local.lastIndexOf(" "));
+      const timePart = local.slice(local.lastIndexOf(" ") + 1);
+      if (datePart !== lastDate) {
+        lines.push(`### ${datePart}`);
+        lastDate = datePart;
+      }
+      lines.push(`${timePart},${r.mgDl}`);
     }
     lines.push("");
   }

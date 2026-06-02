@@ -17,6 +17,7 @@ import {
 import {
   closestReading,
   baseline as computeBaseline,
+  downsample,
   trough,
   type GlucoseReading,
 } from "@/lib/glucose-math";
@@ -205,6 +206,11 @@ export default function ThreadPage() {
           (24 * 60 * 60 * 1000)
         : 0;
 
+    const rawReadings = downsample(readings, 15).map((r) => ({
+      iso: r.takenAt.toISOString(),
+      mgDl: r.mgDl,
+    }));
+
     const bundle: ContextBundle<MealRow> = {
       rangeStartIso,
       rangeEndIso,
@@ -223,6 +229,7 @@ export default function ThreadPage() {
         )
         .slice(0, 30),
       workouts: workoutImpacts,
+      rawReadings,
       formatLocal: (iso) =>
         formatLocal(new Date(iso), DISPLAY_TZ, "MMM d HH:mm"),
     };
