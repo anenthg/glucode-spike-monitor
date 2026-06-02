@@ -1,348 +1,132 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
-  computeImpact,
-  notablePairings,
-  spikeByHourOfDay,
-  summarizeFoods,
-  summarizePairings,
-} from "@/lib/analytics";
-import {
-  formatContextForPrompt,
-  type ContextBundle,
-  type WorkoutImpact,
-} from "@/lib/agent-context";
-import {
-  closestReading,
-  baseline as computeBaseline,
-  trough,
-  type GlucoseReading,
-} from "@/lib/glucose-math";
-import {
-  getLatestReadingTs,
-  listMeals,
-  listReadings,
-  listWorkouts,
-  type MealRow,
+  listThreads,
+  createThread,
+  deleteThread,
+  type ChatThread,
 } from "@/lib/db";
-import { DISPLAY_TZ, formatLocal, midnightUtcForDay } from "@/lib/tz";
 
-const LOOKBACK_DAYS = 14;
-const TOP_N = 10;
-const POST_WORKOUT_WINDOW_MIN = 90;
-const PRE_WORKOUT_TOLERANCE_MIN = 10;
-
-const SUGGESTIONS = [
-  "What foods cause my worst spikes?",
-  "Should I eat rice with dal or with ghee?",
-  "When during the day are my spikes the worst?",
-  "How much does Crossfit drop my glucose?",
-  "Which pairings have helped me most so far?",
-];
-
-interface Message {
-  role: "user" | "assistant";
-  content: string;
-}
-
-function buildBaselineCache(readings: GlucoseReading[]) {
-  const cache = new Map<string, number | null>();
-  return (t: Date): number | null => {
-    const dayKey = formatLocal(t, DISPLAY_TZ, "yyyy-MM-dd");
-    if (cache.has(dayKey)) return cache.get(dayKey) ?? null;
-    const midnight = midnightUtcForDay(t, DISPLAY_TZ);
-    const b = computeBaseline(readings, midnight);
-    cache.set(dayKey, b);
-    return b;
-  };
-}
-
-function computeWorkoutImpact(
-  workout: MealRow,
-  readings: GlucoseReading[],
-): WorkoutImpact<MealRow> {
-  const t0 = new Date(workout.eaten_at);
-  const pre = closestReading(readings, t0, PRE_WORKOUT_TOLERANCE_MIN);
-  const post = trough(readings, t0, POST_WORKOUT_WINDOW_MIN);
-  return {
-    workout,
-    preMgDl: pre?.mgDl ?? null,
-    postMinMgDl: post?.mgDl ?? null,
-    postMinAtMin: post?.atOffsetMin ?? null,
-    deltaMgDl: pre && post ? Math.round(pre.mgDl - post.mgDl) : null,
-  };
+function relativeTime(iso: string): string {
+  const diff = Date.now() - new Date(iso).getTime();
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hrs = Math.floor(mins / 60);
+  if (hrs < 24) return `${hrs}h ago`;
+  const days = Math.floor(hrs / 24);
+  return `${days}d ago`;
 }
 
 export default function AskPage() {
-  const [meals, setMeals] = useState<MealRow[]>([]);
-  const [workouts, setWorkouts] = useState<MealRow[]>([]);
-  const [readings, setReadings] = useState<GlucoseReading[]>([]);
-  const [latestReadingIso, setLatestReadingIso] = useState<string | null>(null);
-  const [contextLoading, setContextLoading] = useState(true);
-  const [contextError, setContextError] = useState<string | null>(null);
-
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
-  const [streaming, setStreaming] = useState(false);
-  const scrollerRef = useRef<HTMLDivElement>(null);
+  const router = useRouter();
+  const [threads, setThreads] = useState<ChatThread[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [creating, setCreating] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<string | null>(null);
 
   useEffect(() => {
-    setContextLoading(true);
-    setContextError(null);
     (async () => {
       try {
-        const latest = await getLatestReadingTs();
-        const anchor = latest ?? new Date();
-        setLatestReadingIso(latest ? latest.toISOString() : null);
-        const fromUtc = new Date(
-          anchor.getTime() - LOOKBACK_DAYS * 24 * 60 * 60 * 1000,
-        );
-        const [m, w, r] = await Promise.all([
-          listMeals(fromUtc, anchor),
-          listWorkouts(fromUtc, anchor),
-          listReadings(fromUtc, anchor),
-        ]);
-        setMeals(m);
-        setWorkouts(w);
-        setReadings(
-          r.map((row) => ({
-            takenAt: new Date(row.taken_at),
-            mgDl: row.mg_dl,
-          })),
-        );
-      } catch (err) {
-        setContextError((err as Error).message);
+        setThreads(await listThreads());
+      } catch (e) {
+        setError((e as Error).message);
       } finally {
-        setContextLoading(false);
+        setLoading(false);
       }
     })();
   }, []);
 
-  const contextText = useMemo(() => {
-    if (contextLoading) return "";
-    const baselineFn = buildBaselineCache(readings);
-    const foodSummaries = summarizeFoods(meals, readings, baselineFn);
-    const allImpacts = foodSummaries.flatMap((s) => s.impacts);
-    const eligible = foodSummaries.filter(
-      (s) => s.avgSpikeAboveBaselineMgDl !== null,
-    );
-    const topSpikeFoods = [...eligible]
-      .sort(
-        (a, b) =>
-          (b.avgSpikeAboveBaselineMgDl ?? 0) -
-          (a.avgSpikeAboveBaselineMgDl ?? 0),
-      )
-      .slice(0, TOP_N);
-    const friendliestFoods = [...eligible]
-      .sort(
-        (a, b) =>
-          (a.avgSpikeAboveBaselineMgDl ?? 0) -
-          (b.avgSpikeAboveBaselineMgDl ?? 0),
-      )
-      .slice(0, TOP_N);
-    const pairings = notablePairings(
-      summarizePairings(meals, readings, baselineFn),
-    );
-    const byHour = spikeByHourOfDay(allImpacts, (t) =>
-      Number.parseInt(formatLocal(t, DISPLAY_TZ, "H"), 10),
-    );
-    const workoutImpacts = workouts.map((w) =>
-      computeWorkoutImpact(w, readings),
-    );
-
-    // Daily baseline series across the lookback window.
-    const dayKeys = new Set<string>();
-    for (const r of readings) {
-      dayKeys.add(formatLocal(r.takenAt, DISPLAY_TZ, "yyyy-MM-dd"));
+  async function handleNew() {
+    setCreating(true);
+    try {
+      const thread = await createThread();
+      router.push(`/ask/${thread.id}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setCreating(false);
     }
-    const baselineByDay = [...dayKeys]
-      .sort()
-      .map((dayKey) => {
-        const midnight = midnightUtcForDay(
-          new Date(`${dayKey}T12:00:00Z`),
-          DISPLAY_TZ,
-        );
-        const b = computeBaseline(readings, midnight);
-        return { dayKey, mgDl: b ?? 0 };
-      })
-      .filter((p) => p.mgDl > 0);
+  }
 
-    const rangeStartIso =
-      readings.length > 0 ? readings[0].takenAt.toISOString() : null;
-    const rangeEndIso = latestReadingIso;
-    const trialDays =
-      rangeStartIso && rangeEndIso
-        ? (new Date(rangeEndIso).getTime() -
-            new Date(rangeStartIso).getTime()) /
-          (24 * 60 * 60 * 1000)
-        : 0;
-
-    const bundle: ContextBundle<MealRow> = {
-      rangeStartIso,
-      rangeEndIso,
-      trialDays,
-      totalReadings: readings.length,
-      baselineByDay,
-      topSpikeFoods,
-      friendliestFoods,
-      pairings,
-      byHour,
-      recentMeals: allImpacts
-        .sort(
-          (a, b) =>
-            new Date(b.meal.eaten_at).getTime() -
-            new Date(a.meal.eaten_at).getTime(),
-        )
-        .slice(0, 30),
-      workouts: workoutImpacts,
-      formatLocal: (iso) =>
-        formatLocal(new Date(iso), DISPLAY_TZ, "MMM d HH:mm"),
-    };
-    return formatContextForPrompt(bundle);
-  }, [meals, workouts, readings, latestReadingIso, contextLoading]);
-
-  useEffect(() => {
-    scrollerRef.current?.scrollTo({
-      top: scrollerRef.current.scrollHeight,
-      behavior: "smooth",
-    });
-  }, [messages]);
-
-  const send = useCallback(
-    async (text: string) => {
-      const trimmed = text.trim();
-      if (!trimmed || streaming) return;
-      const userMsg: Message = { role: "user", content: trimmed };
-      const nextMessages = [...messages, userMsg];
-      setMessages([...nextMessages, { role: "assistant", content: "" }]);
-      setInput("");
-      setStreaming(true);
-
-      try {
-        const res = await fetch("/api/ask", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            messages: nextMessages,
-            contextText,
-          }),
-        });
-
-        if (!res.ok) {
-          const errText = await res.text();
-          setMessages((m) => {
-            const copy = [...m];
-            copy[copy.length - 1] = {
-              role: "assistant",
-              content: `Error: ${errText}`,
-            };
-            return copy;
-          });
-          return;
-        }
-
-        const reader = res.body!.getReader();
-        const decoder = new TextDecoder();
-        let assembled = "";
-        for (;;) {
-          const { value, done } = await reader.read();
-          if (done) break;
-          assembled += decoder.decode(value, { stream: true });
-          setMessages((m) => {
-            const copy = [...m];
-            copy[copy.length - 1] = {
-              role: "assistant",
-              content: assembled,
-            };
-            return copy;
-          });
-        }
-      } catch (err) {
-        setMessages((m) => {
-          const copy = [...m];
-          copy[copy.length - 1] = {
-            role: "assistant",
-            content: `Network error: ${(err as Error).message}`,
-          };
-          return copy;
-        });
-      } finally {
-        setStreaming(false);
-      }
-    },
-    [messages, contextText, streaming],
-  );
+  async function handleDelete(id: string, e: React.MouseEvent) {
+    e.stopPropagation();
+    e.preventDefault();
+    setDeleting(id);
+    try {
+      await deleteThread(id);
+      setThreads((prev) => prev.filter((t) => t.id !== id));
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeleting(null);
+    }
+  }
 
   return (
-    <main className="flex flex-col h-[calc(100vh-5rem)] max-w-md mx-auto font-mono">
-      <header className="p-4 border-b border-neutral-800">
-        <h1 className="text-xl">Ask</h1>
-        <p className="text-xs text-neutral-500 mt-1">
-          {contextLoading
-            ? "Loading your data..."
-            : contextError
-              ? `Data error: ${contextError}`
-              : `Grounded in your last ${LOOKBACK_DAYS} days · ${meals.length} meals · ${readings.length} readings`}
-        </p>
+    <main className="max-w-md mx-auto font-mono">
+      <header className="p-4 border-b border-neutral-800 flex items-center justify-between">
+        <div>
+          <h1 className="text-xl">Ask</h1>
+          <p className="text-xs text-neutral-500 mt-1">
+            AI-powered chat over your CGM data
+          </p>
+        </div>
+        <button
+          onClick={handleNew}
+          disabled={creating}
+          className="px-3 py-1.5 bg-white text-black text-sm font-semibold rounded disabled:bg-neutral-700 disabled:text-neutral-400"
+        >
+          {creating ? "..." : "+ New"}
+        </button>
       </header>
 
-      <div ref={scrollerRef} className="flex-1 overflow-y-auto p-4 space-y-3">
-        {messages.length === 0 && !contextLoading && (
-          <div className="space-y-2">
-            <p className="text-xs text-neutral-500">Try asking:</p>
-            {SUGGESTIONS.map((s) => (
-              <button
-                key={s}
-                onClick={() => send(s)}
-                className="block w-full text-left px-3 py-2 bg-neutral-900 border border-neutral-800 rounded text-sm hover:bg-neutral-800"
-              >
-                {s}
-              </button>
-            ))}
+      {error && (
+        <div className="mx-4 mt-4 px-3 py-2 bg-red-950 border border-red-800 rounded text-sm text-red-300">
+          {error}
+        </div>
+      )}
+
+      <div className="divide-y divide-neutral-800">
+        {loading && (
+          <p className="p-4 text-sm text-neutral-500">Loading threads…</p>
+        )}
+        {!loading && threads.length === 0 && (
+          <div className="p-8 text-center">
+            <p className="text-neutral-500 text-sm mb-4">No conversations yet</p>
+            <button
+              onClick={handleNew}
+              disabled={creating}
+              className="px-4 py-2 bg-white text-black text-sm font-semibold rounded"
+            >
+              Start your first conversation
+            </button>
           </div>
         )}
-
-        {messages.map((m, i) => (
-          <div
-            key={i}
-            className={
-              m.role === "user"
-                ? "ml-8 px-3 py-2 bg-blue-600 text-white rounded text-sm whitespace-pre-wrap"
-                : "mr-8 px-3 py-2 bg-neutral-900 border border-neutral-800 rounded text-sm whitespace-pre-wrap"
-            }
+        {threads.map((t) => (
+          <button
+            key={t.id}
+            onClick={() => router.push(`/ask/${t.id}`)}
+            className="w-full text-left px-4 py-3 hover:bg-neutral-900 flex items-center justify-between gap-3 group"
           >
-            {m.content || (streaming && i === messages.length - 1 ? "..." : "")}
-          </div>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm truncate">{t.title}</p>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                {relativeTime(t.updated_at)}
+              </p>
+            </div>
+            <button
+              onClick={(e) => handleDelete(t.id, e)}
+              disabled={deleting === t.id}
+              className="text-neutral-600 hover:text-red-400 text-xs px-1 opacity-0 group-hover:opacity-100 transition-opacity"
+            >
+              {deleting === t.id ? "…" : "✕"}
+            </button>
+          </button>
         ))}
       </div>
-
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          send(input);
-        }}
-        className="p-3 border-t border-neutral-800 flex gap-2"
-      >
-        <input
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          placeholder={
-            contextLoading ? "Loading data..." : "Ask about your patterns"
-          }
-          disabled={contextLoading || streaming}
-          className="flex-1 px-3 py-2 bg-neutral-900 border border-neutral-800 rounded text-sm"
-        />
-        <button
-          type="submit"
-          disabled={
-            contextLoading || streaming || input.trim().length === 0
-          }
-          className="px-4 py-2 bg-white text-black font-semibold rounded disabled:bg-neutral-800 disabled:text-neutral-500"
-        >
-          Send
-        </button>
-      </form>
     </main>
   );
 }

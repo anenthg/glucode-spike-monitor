@@ -177,6 +177,102 @@ export async function listReadings(
   return all;
 }
 
+// ---------------------------------------------------------------------------
+// Chat threads + messages
+// ---------------------------------------------------------------------------
+
+export interface ChatThread {
+  id: string;
+  user_id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  thread_id: string;
+  user_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+}
+
+export async function listThreads(): Promise<ChatThread[]> {
+  const { data, error } = await getSupabase()
+    .from("chat_threads")
+    .select("*")
+    .eq("user_id", getUserId())
+    .order("updated_at", { ascending: false });
+  if (error) throw error;
+  return data ?? [];
+}
+
+export async function createThread(title?: string): Promise<ChatThread> {
+  const { data, error } = await getSupabase()
+    .from("chat_threads")
+    .insert({ user_id: getUserId(), title: title ?? "New conversation" })
+    .select()
+    .single();
+  if (error) throw error;
+  return data;
+}
+
+export async function updateThreadTitle(
+  id: string,
+  title: string,
+): Promise<void> {
+  const { error } = await getSupabase()
+    .from("chat_threads")
+    .update({ title, updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("user_id", getUserId());
+  if (error) throw error;
+}
+
+export async function touchThread(id: string): Promise<void> {
+  const { error } = await getSupabase()
+    .from("chat_threads")
+    .update({ updated_at: new Date().toISOString() })
+    .eq("id", id)
+    .eq("user_id", getUserId());
+  if (error) throw error;
+}
+
+export async function deleteThread(id: string): Promise<void> {
+  const { error } = await getSupabase()
+    .from("chat_threads")
+    .delete()
+    .eq("id", id)
+    .eq("user_id", getUserId());
+  if (error) throw error;
+}
+
+export async function listMessages(threadId: string): Promise<ChatMessage[]> {
+  const { data, error } = await getSupabase()
+    .from("chat_messages")
+    .select("*")
+    .eq("thread_id", threadId)
+    .eq("user_id", getUserId())
+    .order("created_at", { ascending: true });
+  if (error) throw error;
+  return (data ?? []) as ChatMessage[];
+}
+
+export async function saveMessage(
+  threadId: string,
+  role: "user" | "assistant",
+  content: string,
+): Promise<ChatMessage> {
+  const { data, error } = await getSupabase()
+    .from("chat_messages")
+    .insert({ thread_id: threadId, user_id: getUserId(), role, content })
+    .select()
+    .single();
+  if (error) throw error;
+  return data as ChatMessage;
+}
+
 export interface InsertProgress {
   batchIndex: number;
   batchCount: number;
