@@ -19,6 +19,8 @@ import {
 } from "@/lib/db";
 import {
   baseline as computeBaseline,
+  computeMetrics,
+  type GlucoseMetrics,
   type GlucoseReading,
 } from "@/lib/glucose-math";
 import { DISPLAY_TZ, formatLocal, midnightUtcForDay } from "@/lib/tz";
@@ -26,6 +28,8 @@ import { DISPLAY_TZ, formatLocal, midnightUtcForDay } from "@/lib/tz";
 const LOOKBACK_DAYS = 14;
 const TOP_N = 8;
 const MIN_INSTANCES = 1;
+const TIR_LOW = 70;
+const TIR_HIGH = 140;
 
 function buildBaselineCache(readings: GlucoseReading[]) {
   const cache = new Map<string, number | null>();
@@ -72,6 +76,30 @@ export default function InsightsPage() {
       }
     })();
   }, []);
+
+  const { trialMetrics, dailyMetrics } = useMemo(() => {
+    if (readings.length === 0) {
+      return {
+        trialMetrics: null as GlucoseMetrics | null,
+        dailyMetrics: [] as { dayKey: string; metrics: GlucoseMetrics }[],
+      };
+    }
+    const overall = computeMetrics(readings, TIR_LOW, TIR_HIGH);
+    const byDay = new Map<string, GlucoseReading[]>();
+    for (const r of readings) {
+      const dayKey = formatLocal(r.takenAt, DISPLAY_TZ, "yyyy-MM-dd");
+      const arr = byDay.get(dayKey);
+      if (arr) arr.push(r);
+      else byDay.set(dayKey, [r]);
+    }
+    const days = [...byDay.entries()]
+      .sort((a, b) => (a[0] < b[0] ? 1 : -1)) // most recent first
+      .map(([dayKey, rs]) => ({
+        dayKey,
+        metrics: computeMetrics(rs, TIR_LOW, TIR_HIGH)!,
+      }));
+    return { trialMetrics: overall, dailyMetrics: days };
+  }, [readings]);
 
   const {
     foods,
@@ -137,6 +165,23 @@ export default function InsightsPage() {
           No meals logged in the last {LOOKBACK_DAYS} days. Log a few from the
           Log tab and check back.
         </p>
+      )}
+
+      {!loading && !error && trialMetrics && (
+        <Section
+          title="Daily metrics"
+          subtitle={`Target range ${TIR_LOW}–${TIR_HIGH} mg/dL · ${LOOKBACK_DAYS}-day overview`}
+        >
+          <TrialSummary metrics={trialMetrics} dayCount={dailyMetrics.length} />
+          <div className="mt-3 space-y-1">
+            {dailyMetrics.map((d) => (
+              <DayRow key={d.dayKey} dayKey={d.dayKey} metrics={d.metrics} />
+            ))}
+          </div>
+          <p className="text-[10px] text-neutral-500 mt-2">
+            TIR = % time in range · CV = SD/mean × 100 (below 36% is stable).
+          </p>
+        </Section>
       )}
 
       {!loading && !error && topSpike.length > 0 && (
@@ -275,6 +320,129 @@ function PairingRow({ pairing }: { pairing: NotablePairing }) {
         </p>
       </div>
     </Link>
+  );
+}
+
+function tirColor(tir: number): string {
+  if (tir >= 90) return "text-green-400";
+  if (tir >= 70) return "text-amber-400";
+  return "text-red-400";
+}
+
+function cvColor(cv: number): string {
+  // ADA stable threshold: CV < 36%
+  if (cv < 36) return "text-green-400";
+  if (cv < 45) return "text-amber-400";
+  return "text-red-400";
+}
+
+function TrialSummary({
+  metrics,
+  dayCount,
+}: {
+  metrics: GlucoseMetrics;
+  dayCount: number;
+}) {
+  return (
+    <div className="bg-neutral-900 border border-neutral-800 rounded p-3">
+      <div className="grid grid-cols-2 gap-3">
+        <Stat label="TIR" value={`${metrics.tirPct}%`} color={tirColor(metrics.tirPct)} />
+        <Stat label="Mean" value={`${metrics.mean}`} suffix="mg/dL" />
+        <Stat label="CV" value={`${metrics.cv}%`} color={cvColor(metrics.cv)} />
+        <Stat label="SD" value={`${metrics.sd}`} suffix="mg/dL" />
+      </div>
+      <div className="mt-3 flex h-2 rounded overflow-hidden bg-neutral-800">
+        <div
+          className="bg-red-500"
+          style={{ width: `${metrics.belowPct}%` }}
+          title={`below: ${metrics.belowPct}%`}
+        />
+        <div
+          className="bg-green-500"
+          style={{ width: `${metrics.tirPct}%` }}
+          title={`in range: ${metrics.tirPct}%`}
+        />
+        <div
+          className="bg-amber-500"
+          style={{ width: `${metrics.abovePct}%` }}
+          title={`above: ${metrics.abovePct}%`}
+        />
+      </div>
+      <p className="text-[10px] text-neutral-500 mt-2">
+        {dayCount} day{dayCount === 1 ? "" : "s"} · {metrics.count} readings ·
+        range {metrics.min}–{metrics.max} mg/dL
+      </p>
+    </div>
+  );
+}
+
+function Stat({
+  label,
+  value,
+  suffix,
+  color,
+}: {
+  label: string;
+  value: string;
+  suffix?: string;
+  color?: string;
+}) {
+  return (
+    <div>
+      <p className="text-[10px] text-neutral-500 uppercase tracking-wide">
+        {label}
+      </p>
+      <p className={`text-lg font-semibold ${color ?? ""}`}>
+        {value}
+        {suffix && (
+          <span className="text-[10px] text-neutral-500 ml-1 font-normal">
+            {suffix}
+          </span>
+        )}
+      </p>
+    </div>
+  );
+}
+
+function DayRow({
+  dayKey,
+  metrics,
+}: {
+  dayKey: string;
+  metrics: GlucoseMetrics;
+}) {
+  // dayKey is yyyy-MM-dd; render as "May 27" for compactness
+  const d = new Date(`${dayKey}T12:00:00Z`);
+  const label = d.toLocaleDateString("en-US", {
+    month: "short",
+    day: "numeric",
+    timeZone: DISPLAY_TZ,
+  });
+  return (
+    <div className="flex items-center bg-neutral-900 border border-neutral-800 rounded px-3 py-2 gap-3">
+      <div className="w-16 shrink-0">
+        <p className="text-xs font-medium">{label}</p>
+        <p className="text-[10px] text-neutral-500">{metrics.count} pts</p>
+      </div>
+      <div className="flex-1 min-w-0">
+        <div className="flex h-1.5 rounded overflow-hidden bg-neutral-800">
+          <div className="bg-red-500" style={{ width: `${metrics.belowPct}%` }} />
+          <div className="bg-green-500" style={{ width: `${metrics.tirPct}%` }} />
+          <div className="bg-amber-500" style={{ width: `${metrics.abovePct}%` }} />
+        </div>
+        <div className="flex justify-between mt-1 text-[10px] text-neutral-500">
+          <span>mean {metrics.mean}</span>
+          <span>CV {metrics.cv}%</span>
+          <span>{metrics.min}–{metrics.max}</span>
+        </div>
+      </div>
+      <div className="text-right shrink-0">
+        <p className={`text-sm font-semibold ${tirColor(metrics.tirPct)}`}>
+          {metrics.tirPct}%
+        </p>
+        <p className="text-[10px] text-neutral-500">TIR</p>
+      </div>
+    </div>
   );
 }
 

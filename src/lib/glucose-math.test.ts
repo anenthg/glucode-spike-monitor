@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   baseline,
   closestReading,
+  computeMetrics,
   downsample,
   normalizeFood,
   peak,
@@ -248,5 +249,71 @@ describe("normalizeFood", () => {
   it("handles empty input", () => {
     expect(normalizeFood("")).toBe("");
     expect(normalizeFood("   ")).toBe("");
+  });
+});
+
+describe("computeMetrics", () => {
+  it("returns null on empty input", () => {
+    expect(computeMetrics([], 70, 140)).toBeNull();
+  });
+
+  it("computes mean, SD, CV, TIR for a flat-in-range series", () => {
+    const r = readings(
+      ["2026-06-01T08:00:00Z", 100],
+      ["2026-06-01T08:05:00Z", 100],
+      ["2026-06-01T08:10:00Z", 100],
+      ["2026-06-01T08:15:00Z", 100],
+    );
+    const m = computeMetrics(r, 70, 140)!;
+    expect(m.count).toBe(4);
+    expect(m.mean).toBe(100);
+    expect(m.sd).toBe(0);
+    expect(m.cv).toBe(0);
+    expect(m.tirPct).toBe(100);
+    expect(m.belowPct).toBe(0);
+    expect(m.abovePct).toBe(0);
+    expect(m.min).toBe(100);
+    expect(m.max).toBe(100);
+  });
+
+  it("splits readings across below / in-range / above by target band", () => {
+    const r = readings(
+      ["2026-06-01T01:00:00Z", 60], // below
+      ["2026-06-01T02:00:00Z", 80], // in range
+      ["2026-06-01T03:00:00Z", 100], // in range
+      ["2026-06-01T04:00:00Z", 120], // in range
+      ["2026-06-01T05:00:00Z", 200], // above
+    );
+    const m = computeMetrics(r, 70, 140)!;
+    expect(m.belowPct).toBe(20);
+    expect(m.tirPct).toBe(60);
+    expect(m.abovePct).toBe(20);
+    expect(m.min).toBe(60);
+    expect(m.max).toBe(200);
+  });
+
+  it("treats range edges as inclusive (target boundary is in-range)", () => {
+    const r = readings(
+      ["2026-06-01T01:00:00Z", 70], // low edge
+      ["2026-06-01T02:00:00Z", 140], // high edge
+    );
+    const m = computeMetrics(r, 70, 140)!;
+    expect(m.tirPct).toBe(100);
+    expect(m.belowPct).toBe(0);
+    expect(m.abovePct).toBe(0);
+  });
+
+  it("computes SD and CV from a known set", () => {
+    // mean = 100, population SD = 20, CV = 20%
+    const r = readings(
+      ["2026-06-01T01:00:00Z", 80],
+      ["2026-06-01T02:00:00Z", 100],
+      ["2026-06-01T03:00:00Z", 120],
+    );
+    // mean = 100, deviations = -20, 0, +20 → variance = 800/3 ≈ 266.67 → sd ≈ 16.33
+    const m = computeMetrics(r, 70, 140)!;
+    expect(m.mean).toBe(100);
+    expect(m.sd).toBeCloseTo(16.3, 1);
+    expect(m.cv).toBeCloseTo(16.3, 1);
   });
 });

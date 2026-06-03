@@ -138,6 +138,65 @@ export function downsample(
     }));
 }
 
+export interface GlucoseMetrics {
+  count: number;
+  mean: number; // mg/dL, rounded to 1 dp
+  sd: number; // population SD, mg/dL, rounded to 1 dp
+  cv: number; // coefficient of variation (SD/mean × 100), rounded to 1 dp
+  tirPct: number; // % readings in [targetLow, targetHigh], rounded to 1 dp
+  belowPct: number; // % readings below targetLow
+  abovePct: number; // % readings above targetHigh
+  min: number;
+  max: number;
+}
+
+// mean / SD / CV / TIR over a flat reading set. TZ-free — the caller filters
+// by day (or any window) before passing in.
+export function computeMetrics(
+  readings: GlucoseReading[],
+  targetLow: number,
+  targetHigh: number,
+): GlucoseMetrics | null {
+  if (readings.length === 0) return null;
+  let sum = 0;
+  let below = 0;
+  let above = 0;
+  let inRange = 0;
+  let min = readings[0].mgDl;
+  let max = readings[0].mgDl;
+  for (const r of readings) {
+    sum += r.mgDl;
+    if (r.mgDl < targetLow) below += 1;
+    else if (r.mgDl > targetHigh) above += 1;
+    else inRange += 1;
+    if (r.mgDl < min) min = r.mgDl;
+    if (r.mgDl > max) max = r.mgDl;
+  }
+  const mean = sum / readings.length;
+  let sqSum = 0;
+  for (const r of readings) {
+    const d = r.mgDl - mean;
+    sqSum += d * d;
+  }
+  const sd = Math.sqrt(sqSum / readings.length);
+  const cv = mean > 0 ? (sd / mean) * 100 : 0;
+  return {
+    count: readings.length,
+    mean: round1(mean),
+    sd: round1(sd),
+    cv: round1(cv),
+    tirPct: round1((inRange / readings.length) * 100),
+    belowPct: round1((below / readings.length) * 100),
+    abovePct: round1((above / readings.length) * 100),
+    min,
+    max,
+  };
+}
+
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
+}
+
 // Group key for the fingerprint page. Case + punctuation + trailing-s strip.
 // Known limitation: alternate romanizations don't merge (idli vs idly).
 export function normalizeFood(name: string): string {
