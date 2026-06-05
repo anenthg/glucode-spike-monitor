@@ -75,6 +75,11 @@ function estimateCalories(name: string): number | null {
   return null;
 }
 
+// Mifflin-St Jeor (male): 10×65 + 6.25×172 − 5×39 + 5 = 1535 kcal BMR
+// Activity multiplier 1.725 (very active — daily 45-min Crossfit)
+// TDEE ≈ 1535 × 1.725 ≈ 2648 → rounded to 2650
+const DAILY_KCAL_TARGET = 2650;
+
 // ---------------------------------------------------------------------------
 // Time segments
 // ---------------------------------------------------------------------------
@@ -147,6 +152,7 @@ interface DayGroup {
   dayKey: string; // "2026-05-31"
   displayDate: string; // "May 31"
   segments: SegmentGroup[];
+  dayKcal: number | null; // sum of all recognised kcal across segments
 }
 
 interface SegmentGroup {
@@ -200,7 +206,12 @@ function groupMeals(meals: MealRow[]): DayGroup[] {
         return { segment: s.id, meals: items, estimatedKcal: totalKcal };
       });
 
-      return { dayKey, displayDate, segments };
+      const dayKcal = segments.reduce<number | null>((acc, sg) => {
+        if (sg.estimatedKcal === null) return acc;
+        return (acc ?? 0) + sg.estimatedKcal;
+      }, null);
+
+      return { dayKey, displayDate, segments, dayKcal };
     });
 }
 
@@ -289,10 +300,25 @@ export default function HistoryPage() {
           <div key={day.dayKey}>
             {/* Date separator */}
             <div className="flex items-center gap-3 mb-3">
-              <span className="text-sm font-semibold text-white">
+              <span className="text-sm font-semibold text-white shrink-0">
                 {day.displayDate}
               </span>
               <div className="flex-1 h-px bg-neutral-800" />
+              {day.dayKcal !== null && (
+                <span
+                  className={`text-xs shrink-0 tabular-nums ${
+                    day.dayKcal > DAILY_KCAL_TARGET
+                      ? "text-amber-400"
+                      : "text-green-400"
+                  }`}
+                >
+                  ~{day.dayKcal}
+                  <span className="text-neutral-600">
+                    /{DAILY_KCAL_TARGET}
+                  </span>
+                  <span className="text-neutral-500"> kcal</span>
+                </span>
+              )}
             </div>
 
             <div className="space-y-4">
