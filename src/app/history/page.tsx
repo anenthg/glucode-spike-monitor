@@ -15,12 +15,12 @@ import { DISPLAY_TZ, formatLocal } from "@/lib/tz";
 // rough (±30%) and presented as "~X kcal" in the UI.
 // ---------------------------------------------------------------------------
 const KCAL_TABLE: Array<[RegExp, number]> = [
-  [/\bidli\b/i, 80],           // per piece; typical serving ×3 handled below
+  [/\bidli\b/i, 80],
   [/\bdosa\b/i, 170],
   [/\bmasala dosa\b/i, 300],
   [/\bupma\b/i, 200],
   [/\bpoha\b/i, 250],
-  [/\bchapati\b|roti/i, 100],  // per piece
+  [/\bchapp?ati\b|roti/i, 100],       // chapati / chappati spelling variants
   [/\bparatha\b/i, 200],
   [/\bnaan\b/i, 280],
   [/\bpuri\b/i, 130],
@@ -33,7 +33,8 @@ const KCAL_TABLE: Array<[RegExp, number]> = [
   [/\bpaneer\b/i, 250],
   [/\bchicken\b/i, 280],
   [/\bfish\b/i, 200],
-  [/\begg\b/i, 80],
+  [/\bquinoa\b/i, 320],               // quinoa + typical accompaniments — before egg so "quinoa with eggs" lands here
+  [/\beggs?\b/i, 80],                  // egg / eggs
   [/\bcurd\b|yogurt|dahi/i, 100],
   [/\bmilk\b/i, 150],
   [/\bcoffee\b/i, 60],
@@ -48,23 +49,30 @@ const KCAL_TABLE: Array<[RegExp, number]> = [
   [/\bbread\b/i, 80],
   [/\bbiscuit\b|cookie/i, 80],
   [/\bchocolate\b/i, 170],
-  [/\bice cream\b/i, 200],
+  [/ice.?cream/i, 200],               // "ice cream" and "ice-cream"
   [/\bsamosa\b/i, 150],
   [/\bvada\b/i, 150],
   [/\bpongal\b/i, 220],
   [/\bkhichdi\b/i, 250],
   [/\boats\b|oatmeal/i, 160],
+  [/\bmuesli\b|museli/i, 300],        // muesli / museli (often served with milk)
   [/\bcereal\b/i, 180],
   [/\bcornflake\b/i, 170],
   [/\bpasta\b|noodle/i, 300],
   [/\bpizza\b/i, 285],
   [/\bburger\b/i, 400],
+  [/\bburrito\b/i, 350],
   [/\bsandwich\b/i, 300],
   [/\bsnack\b/i, 150],
   [/\bnut\b|almond|cashew|walnut/i, 170],
   [/\bprotein\b/i, 120],
   [/\bsmoothie\b/i, 200],
   [/\bghee\b/i, 45],
+  [/\bdates?\b/i, 280],               // date / dates (the fruit — calorie-dense)
+  [/\bsemiya\b|vermicelli/i, 200],    // South Indian semiya upma
+  [/sweet potato/i, 180],
+  [/\bsalad\b/i, 80],                 // plain salad; composite salads hit earlier rules
+  [/tender coconut|coconut water/i, 60],
   [/\bwater\b/i, 0],
 ];
 
