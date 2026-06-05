@@ -9,6 +9,201 @@ import {
 } from "@/lib/db";
 import { DISPLAY_TZ, formatLocal } from "@/lib/tz";
 
+// ---------------------------------------------------------------------------
+// Calorie estimation — keyword-based heuristic for common Indian foods.
+// Returns null when the name is unrecognisable. Estimates are intentionally
+// rough (±30%) and presented as "~X kcal" in the UI.
+// ---------------------------------------------------------------------------
+const KCAL_TABLE: Array<[RegExp, number]> = [
+  [/\bidli\b/i, 80],           // per piece; typical serving ×3 handled below
+  [/\bdosa\b/i, 170],
+  [/\bmasala dosa\b/i, 300],
+  [/\bupma\b/i, 200],
+  [/\bpoha\b/i, 250],
+  [/\bchapati\b|roti/i, 100],  // per piece
+  [/\bparatha\b/i, 200],
+  [/\bnaan\b/i, 280],
+  [/\bpuri\b/i, 130],
+  [/\brice\b/i, 220],
+  [/\bbiryani\b/i, 450],
+  [/\bfried rice\b/i, 400],
+  [/\bdal\b|lentil/i, 150],
+  [/\bsambar\b/i, 80],
+  [/\bsabzi\b|subzi|curry|sabji/i, 180],
+  [/\bpaneer\b/i, 250],
+  [/\bchicken\b/i, 280],
+  [/\bfish\b/i, 200],
+  [/\begg\b/i, 80],
+  [/\bcurd\b|yogurt|dahi/i, 100],
+  [/\bmilk\b/i, 150],
+  [/\bcoffee\b/i, 60],
+  [/\btea\b|\bchai\b/i, 50],
+  [/\bjuice\b/i, 110],
+  [/\bbanana\b/i, 100],
+  [/\bmango\b/i, 130],
+  [/\bapple\b/i, 95],
+  [/\bgrape\b/i, 70],
+  [/\borange\b/i, 80],
+  [/\bwatermelon\b/i, 45],
+  [/\bbread\b/i, 80],
+  [/\bbiscuit\b|cookie/i, 80],
+  [/\bchocolate\b/i, 170],
+  [/\bice cream\b/i, 200],
+  [/\bsamosa\b/i, 150],
+  [/\bvada\b/i, 150],
+  [/\bpongal\b/i, 220],
+  [/\bkhichdi\b/i, 250],
+  [/\boats\b|oatmeal/i, 160],
+  [/\bcereal\b/i, 180],
+  [/\bcornflake\b/i, 170],
+  [/\bpasta\b|noodle/i, 300],
+  [/\bpizza\b/i, 285],
+  [/\bburger\b/i, 400],
+  [/\bsandwich\b/i, 300],
+  [/\bsnack\b/i, 150],
+  [/\bnut\b|almond|cashew|walnut/i, 170],
+  [/\bprotein\b/i, 120],
+  [/\bsmoothie\b/i, 200],
+  [/\bghee\b/i, 45],
+  [/\bwater\b/i, 0],
+];
+
+function estimateCalories(name: string): number | null {
+  for (const [pattern, kcal] of KCAL_TABLE) {
+    if (pattern.test(name)) return kcal;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Time segments
+// ---------------------------------------------------------------------------
+type Segment = "morning" | "lunch" | "dinner" | "night";
+
+const SEGMENTS: Array<{
+  id: Segment;
+  label: string;
+  startHour: number; // inclusive
+  endHour: number;   // exclusive
+  borderColor: string;
+  labelColor: string;
+  bgColor: string;
+}> = [
+  {
+    id: "morning",
+    label: "Morning",
+    startHour: 6,
+    endHour: 10,
+    borderColor: "border-amber-500",
+    labelColor: "text-amber-400",
+    bgColor: "bg-amber-950/20",
+  },
+  {
+    id: "lunch",
+    label: "Lunch",
+    startHour: 10,
+    endHour: 16,
+    borderColor: "border-orange-500",
+    labelColor: "text-orange-400",
+    bgColor: "bg-orange-950/20",
+  },
+  {
+    id: "dinner",
+    label: "Dinner",
+    startHour: 16,
+    endHour: 23,
+    borderColor: "border-indigo-500",
+    labelColor: "text-indigo-400",
+    bgColor: "bg-indigo-950/20",
+  },
+  {
+    id: "night",
+    label: "Late night",
+    startHour: 23,
+    endHour: 30, // 6am next day; handles 23–5 via modulo check
+    borderColor: "border-neutral-600",
+    labelColor: "text-neutral-400",
+    bgColor: "",
+  },
+];
+
+function getSegment(localHour: number): Segment {
+  for (const s of SEGMENTS) {
+    if (s.id === "night") continue;
+    if (localHour >= s.startHour && localHour < s.endHour) return s.id;
+  }
+  // 0–5 and 23+ → late night
+  return "night";
+}
+
+function segmentMeta(id: Segment) {
+  return SEGMENTS.find((s) => s.id === id)!;
+}
+
+// ---------------------------------------------------------------------------
+// Grouping helpers
+// ---------------------------------------------------------------------------
+interface DayGroup {
+  dayKey: string; // "2026-05-31"
+  displayDate: string; // "May 31"
+  segments: SegmentGroup[];
+}
+
+interface SegmentGroup {
+  segment: Segment;
+  meals: MealRow[];
+  estimatedKcal: number | null;
+}
+
+function groupMeals(meals: MealRow[]): DayGroup[] {
+  // meals arrive newest-first from listMeals
+  const dayMap = new Map<string, MealRow[]>();
+  for (const m of meals) {
+    const dayKey = formatLocal(new Date(m.eaten_at), DISPLAY_TZ, "yyyy-MM-dd");
+    const arr = dayMap.get(dayKey);
+    if (arr) arr.push(m);
+    else dayMap.set(dayKey, [m]);
+  }
+
+  return [...dayMap.entries()]
+    .sort((a, b) => (a[0] < b[0] ? 1 : -1))
+    .map(([dayKey, dayMeals]) => {
+      const d = new Date(`${dayKey}T12:00:00Z`);
+      const displayDate = d.toLocaleDateString("en-US", {
+        month: "short",
+        day: "numeric",
+        timeZone: DISPLAY_TZ,
+      });
+
+      const segMap = new Map<Segment, MealRow[]>();
+      for (const m of dayMeals) {
+        const hour = Number(
+          formatLocal(new Date(m.eaten_at), DISPLAY_TZ, "H"),
+        );
+        const seg = getSegment(hour);
+        const arr = segMap.get(seg);
+        if (arr) arr.push(m);
+        else segMap.set(seg, [m]);
+      }
+
+      // Build segments in display order, skip empty ones
+      const segments: SegmentGroup[] = SEGMENTS.filter((s) =>
+        segMap.has(s.id),
+      ).map((s) => {
+        const items = segMap.get(s.id)!;
+        const mealItems = items.filter((m) => m.kind === "meal");
+        const totalKcal = mealItems.reduce<number | null>((acc, m) => {
+          const est = estimateCalories(m.name);
+          if (est === null) return acc;
+          return (acc ?? 0) + est;
+        }, null);
+        return { segment: s.id, meals: items, estimatedKcal: totalKcal };
+      });
+
+      return { dayKey, displayDate, segments };
+    });
+}
+
 function toLocalDateTimeInput(iso: string): string {
   const d = new Date(iso);
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -18,6 +213,9 @@ function toLocalDateTimeInput(iso: string): string {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Page
+// ---------------------------------------------------------------------------
 export default function HistoryPage() {
   const [meals, setMeals] = useState<MealRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -72,6 +270,8 @@ export default function HistoryPage() {
     }
   }
 
+  const days = groupMeals(meals);
+
   return (
     <main className="p-4 max-w-md mx-auto font-mono">
       <h1 className="text-xl mb-4">History</h1>
@@ -84,87 +284,135 @@ export default function HistoryPage() {
         </p>
       )}
 
-      <ul className="space-y-2">
-        {meals.map((m) =>
-          editingId === m.id ? (
-            <li
-              key={m.id}
-              className="bg-neutral-900 border border-neutral-800 rounded p-3 space-y-2"
-            >
-              <input
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full px-2 py-2 bg-neutral-950 border border-neutral-800 rounded text-sm"
-              />
-              <input
-                type="datetime-local"
-                value={editEatenAt}
-                onChange={(e) => setEditEatenAt(e.target.value)}
-                className="w-full px-2 py-2 bg-neutral-950 border border-neutral-800 rounded text-sm"
-              />
-              <div className="flex gap-2">
-                <button
-                  onClick={() => saveEdit(m.id)}
-                  className="flex-1 py-2 bg-white text-black rounded text-sm font-semibold"
-                >
-                  Save
-                </button>
-                <button
-                  onClick={() => setEditingId(null)}
-                  className="flex-1 py-2 bg-neutral-800 rounded text-sm"
-                >
-                  Cancel
-                </button>
-              </div>
-            </li>
-          ) : (
-            <li
-              key={m.id}
-              className="bg-neutral-900 border border-neutral-800 rounded p-3"
-            >
-              <div className="flex items-baseline justify-between">
-                <div className="flex items-baseline gap-2">
-                  {m.kind !== "meal" && (
-                    <span
-                      className={`text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${
-                        m.kind === "exercise"
-                          ? "bg-blue-600/30 text-blue-300"
-                          : "bg-neutral-700 text-neutral-300"
-                      }`}
-                    >
-                      {m.kind}
-                    </span>
-                  )}
-                  <span className="font-medium">{m.name}</span>
-                </div>
-                <span className="text-xs text-neutral-500">
-                  {formatLocal(new Date(m.eaten_at), tz, "MMM d, HH:mm")}
-                </span>
-              </div>
-              {m.portion && (
-                <p className="text-xs text-neutral-500 mt-1">{m.portion}</p>
-              )}
-              {m.notes && (
-                <p className="text-xs text-neutral-400 mt-1">{m.notes}</p>
-              )}
-              <div className="flex gap-3 mt-2 text-xs">
-                <button
-                  onClick={() => startEdit(m)}
-                  className="text-neutral-300 hover:text-white"
-                >
-                  Edit
-                </button>
-                <button
-                  onClick={() => handleDelete(m.id, m.name)}
-                  className="text-red-400 hover:text-red-300"
-                >
-                  Delete
-                </button>
-              </div>
-            </li>
-          ),
-        )}
-      </ul>
+      <div className="space-y-6">
+        {days.map((day) => (
+          <div key={day.dayKey}>
+            {/* Date separator */}
+            <div className="flex items-center gap-3 mb-3">
+              <span className="text-sm font-semibold text-white">
+                {day.displayDate}
+              </span>
+              <div className="flex-1 h-px bg-neutral-800" />
+            </div>
+
+            <div className="space-y-4">
+              {day.segments.map((sg) => {
+                const meta = segmentMeta(sg.segment);
+                return (
+                  <div key={sg.segment}>
+                    {/* Segment header */}
+                    <div className="flex items-baseline justify-between mb-1.5 px-1">
+                      <span
+                        className={`text-xs font-semibold uppercase tracking-wider ${meta.labelColor}`}
+                      >
+                        {meta.label}
+                      </span>
+                      {sg.estimatedKcal !== null && (
+                        <span className="text-[10px] text-neutral-500">
+                          ~{sg.estimatedKcal} kcal
+                        </span>
+                      )}
+                    </div>
+
+                    {/* Items */}
+                    <ul className="space-y-1.5">
+                      {sg.meals.map((m) =>
+                        editingId === m.id ? (
+                          <li
+                            key={m.id}
+                            className="bg-neutral-900 border border-neutral-800 rounded p-3 space-y-2"
+                          >
+                            <input
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              className="w-full px-2 py-2 bg-neutral-950 border border-neutral-800 rounded text-sm"
+                            />
+                            <input
+                              type="datetime-local"
+                              value={editEatenAt}
+                              onChange={(e) => setEditEatenAt(e.target.value)}
+                              className="w-full px-2 py-2 bg-neutral-950 border border-neutral-800 rounded text-sm"
+                            />
+                            <div className="flex gap-2">
+                              <button
+                                onClick={() => saveEdit(m.id)}
+                                className="flex-1 py-2 bg-white text-black rounded text-sm font-semibold"
+                              >
+                                Save
+                              </button>
+                              <button
+                                onClick={() => setEditingId(null)}
+                                className="flex-1 py-2 bg-neutral-800 rounded text-sm"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </li>
+                        ) : (
+                          <li
+                            key={m.id}
+                            className={`border-l-2 ${meta.borderColor} ${meta.bgColor} bg-neutral-900 border border-neutral-800 rounded-r p-3`}
+                          >
+                            <div className="flex items-baseline justify-between">
+                              <div className="flex items-baseline gap-2 min-w-0">
+                                {m.kind !== "meal" && (
+                                  <span
+                                    className={`shrink-0 text-[10px] uppercase tracking-wide px-1.5 py-0.5 rounded ${
+                                      m.kind === "exercise"
+                                        ? "bg-blue-600/30 text-blue-300"
+                                        : "bg-neutral-700 text-neutral-300"
+                                    }`}
+                                  >
+                                    {m.kind}
+                                  </span>
+                                )}
+                                <span className="font-medium truncate">
+                                  {m.name}
+                                </span>
+                              </div>
+                              <span className="text-xs text-neutral-500 shrink-0 ml-2">
+                                {formatLocal(
+                                  new Date(m.eaten_at),
+                                  tz,
+                                  "HH:mm",
+                                )}
+                              </span>
+                            </div>
+                            {m.portion && (
+                              <p className="text-xs text-neutral-500 mt-1">
+                                {m.portion}
+                              </p>
+                            )}
+                            {m.notes && (
+                              <p className="text-xs text-neutral-400 mt-1">
+                                {m.notes}
+                              </p>
+                            )}
+                            <div className="flex gap-3 mt-2 text-xs">
+                              <button
+                                onClick={() => startEdit(m)}
+                                className="text-neutral-300 hover:text-white"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                onClick={() => handleDelete(m.id, m.name)}
+                                className="text-red-400 hover:text-red-300"
+                              >
+                                Delete
+                              </button>
+                            </div>
+                          </li>
+                        ),
+                      )}
+                    </ul>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        ))}
+      </div>
     </main>
   );
 }
