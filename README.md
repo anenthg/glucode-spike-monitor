@@ -7,17 +7,31 @@ Design doc:
 
 ## What's in here so far
 
-- Next.js 15 + TypeScript + Tailwind + App Router scaffold.
-- `src/lib/glucose-math.ts` — pure functions (baseline, peak, timeToPeak, downsample, normalizeFood). 100% test coverage.
-- `src/lib/csv-parser.ts` — CGM CSV parser with TZ normalization. Includes the critical TZ alignment test against `glucose-math.peak`.
-- `supabase/migrations/0001_init.sql` — schema for `meals` and `glucose_readings` with unique constraint, composite indexes, RLS disabled.
-- Vitest suite: 25 tests, all green.
+App screens:
+
+- `/log`: log meals and exercise, with a one-tap Crossfit shortcut.
+- `/upload`: import glucose CSV exports.
+- `/glucose`: glucose chart with meal/workout markers and a by-day view.
+- `/history`: entries by day and meal segment, with calorie estimates.
+- `/insights`: daily metrics, top spike and friendliest foods, pairings, workout analyzer.
+- `/foods/[name]`: per-food drill-down.
+- `/workouts`: streak, counts, and glucose impact.
+- `/ask`: Claude-powered chat over the last 14 days, with saved threads.
+
+Libraries and schema:
+
+- `src/lib/glucose-math.ts`: pure glucose functions (baseline, peak, daily metrics, etc.).
+- `src/lib/csv-parser.ts`: CGM CSV parser with TZ normalization.
+- `src/lib/analytics.ts`: meal impact, food summaries, and pairings.
+- `src/lib/agent-context.ts`: builds the data summary sent to Claude.
+- `src/lib/db.ts`, `src/lib/supabase.ts`: Supabase client and queries.
+- `supabase/migrations/`: schema for meals, glucose readings, and chat threads/messages. RLS is disabled.
+- Vitest suites for `glucose-math`, `csv-parser`, `analytics`, and `agent-context`.
 
 ## What's NOT in here yet
 
-- App screens (`/log`, `/history`, `/upload`, `/glucose`, `/fingerprint/[food]`, `/report`).
-- Supabase client wiring (`src/lib/supabase.ts`).
-- Real CGM CSV format (the parser is generic; finalize once you have a sample).
+- `/report` screen.
+- Automatic sync from the CGM (data comes in by CSV upload).
 
 See the `## Implementation Tasks` section of the design doc for the full T1-T12 list.
 
@@ -41,7 +55,27 @@ bun run build          # production build
    - `NEXT_PUBLIC_USER_ID` — a random UUID you generate once (`uuidgen`)
    - `ANTHROPIC_API_KEY` — for the /ask chat agent. Get one at
      console.anthropic.com. Server-side only (no `NEXT_PUBLIC_` prefix).
-2. Apply `supabase/migrations/0001_init.sql` in the Supabase SQL editor.
+2. Apply `supabase/migrations/0001_init.sql`, then `0002_chat_threads.sql`, in
+   the Supabase SQL editor.
+
+## Getting glucose data in
+
+Export the glucose data from the BeatO CGM as a CSV and upload it on the
+`/upload` page. There is no automatic sync. The file must contain these fields:
+
+| Field           | Format                                                        |
+| --------------- | ------------------------------------------------------------- |
+| `Reading Time`  | Timestamp, e.g. `2026-05-27 13:35:24` (local time, no offset) |
+| `Reading value` | Glucose in mg/dL, e.g. `104`                                  |
+
+```csv
+"Reading Time","Reading value"
+"2026-05-27 13:35:24",104
+```
+
+If the column names differ, change them on the upload page. Check that
+**Source TZ** there matches the timezone of the export (e.g. `Asia/Kolkata`);
+it defaults to the browser's timezone. Re-uploading overlapping exports is safe.
 
 ## Deploy to Netlify
 
